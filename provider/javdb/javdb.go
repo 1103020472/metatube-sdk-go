@@ -379,6 +379,11 @@ func (javdb *JavDB) NormalizeMovieKeyword(keyword string) string {
 	if ss := vrNumberRegexp.FindStringSubmatch(keyword); len(ss) == 3 {
 		return fmt.Sprintf("%s-%s", ss[1], strings.TrimLeft(ss[2], "0"))
 	}
+	// A bare FC2 content id ("4752474") is how callers that only keep the
+	// digits spell the number, while JavDB lists the entry as "FC2-4752474".
+	if fc2DigitsRegexp.MatchString(keyword) {
+		return "FC2-" + keyword
+	}
 	return keyword
 }
 

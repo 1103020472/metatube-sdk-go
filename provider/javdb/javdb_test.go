@@ -79,6 +79,7 @@ func TestJavDBNormalizeMovieKeyword(t *testing.T) {
 		"dsvr00123":       "DSVR-123",
 		"VRKM00123":       "VRKM-123",
 		"FC2-PPV-1234567": "FC2-PPV-1234567",
+		"4752474":         "FC2-4752474",
 		"MBR-AB041":       "MBR-AB041",
 	} {
 		assert.Equal(t, expected, javdb.NormalizeMovieKeyword(keyword), keyword)
