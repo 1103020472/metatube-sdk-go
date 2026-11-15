@@ -67,6 +67,20 @@ var (
 // non-ASCII characters, so they never match and are therefore never filtered.
 var fullNumberRegexp = regexp.MustCompile(`(?i)^[a-z\d]+(?:[-_][a-z\d]+)*\d$`)
 
+// fc2KeywordRegexp matches FC2 numbers with an explicit prefix, e.g.
+// "FC2-4752473", "FC2PPV-4752473", "FC2_PPV_4752473" or the multi-part
+// "FC2-PPV-4798264-cd1".
+var fc2KeywordRegexp = regexp.MustCompile(`(?i)^FC2(?:[-_]?PPV)?[-_]?\d+(?:[-_](?:c|cd\d{1,2}|\d{1,3}))*$`)
+
+// fc2DigitsRegexp matches a bare FC2 content id such as "4752473". JavDB
+// indexes FC2 entries by the plain number, so callers that only have the
+// digits still search FC2.
+var fc2DigitsRegexp = regexp.MustCompile(`^\d{5,8}$`)
+
+// movieHashRegexp matches JavDB's native movie IDs (e.g. "Mb4Dbv"), which are
+// alphanumeric and never contain separators.
+var movieHashRegexp = regexp.MustCompile(`^[A-Za-z\d]+$`)
+
 // errCloudflare is returned when Cloudflare refuses to serve real content,
 // which usually means the request needs to go through a proxy.
 var errCloudflare = sdkerrors.New(
@@ -94,7 +108,10 @@ type JavDB struct {
 	*fetch.Fetcher
 	*scraper.Scraper
 
-	// cookie is an optional JavDB session cookie.
+	// cookie is an optional JavDB session cookie. It is only attached to FC2
+	// lookups: JavDB serves every other number to anonymous visitors, so
+	// keeping the logged-in session away from regular scraping makes it far
+	// less likely that a bulk import gets the account flagged.
 	cookie atomic.Value // string
 }
 
@@ -130,12 +147,18 @@ func (javdb *JavDB) SetConfig(config provider.Config) error {
 	return nil
 }
 
-// collector returns a cloned collector with the configured session cookie,
-// if any, attached to every request.
-func (javdb *JavDB) collector() *colly.Collector {
+// sessionCookie returns the configured JavDB session cookie, or "".
+func (javdb *JavDB) sessionCookie() string {
+	cookie, _ := javdb.cookie.Load().(string)
+	return cookie
+}
+
+// collector returns a cloned collector. The session cookie is only attached
+// when withCookie is set, i.e. for FC2 lookups.
+func (javdb *JavDB) collector(withCookie bool) *colly.Collector {
 	c := javdb.ClonedCollector()
 	c.ParseHTTPErrorResponse = true
-	if cookie, _ := javdb.cookie.Load().(string); cookie != "" {
+	if cookie := javdb.sessionCookie(); withCookie && cookie != "" {
 		c.OnRequest(func(r *colly.Request) {
 			r.Headers.Set("Cookie", cookie)
 		})
@@ -164,6 +187,12 @@ func (javdb *JavDB) GetMovieInfoByID(id string) (*model.MovieInfo, error) {
 		return nil, provider.ErrInvalidID
 	}
 
+	// Movie numbers contain separators, so they can never be JavDB hashes.
+	// Resolve them through search directly instead of requesting /v/<number>.
+	if !movieHashRegexp.MatchString(id) {
+		return javdb.GetMovieInfoByNumber(id)
+	}
+
 	// JavDB movie IDs are hashes, movie numbers are resolved through search.
 	info, err := javdb.GetMovieInfoByURL(fmt.Sprintf(movieURL, url.PathEscape(id)))
 	if err == nil {
@@ -183,7 +212,11 @@ func (javdb *JavDB) GetMovieInfoByNumber(number string) (*model.MovieInfo, error
 		return nil, provider.ErrInvalidID
 	}
 
-	results, err := javdb.searchMovie(keyword)
+	// FC2 entries are the only ones JavDB hides behind a login, so only they
+	// are queried with the session cookie.
+	withCookie := isFC2Keyword(keyword)
+
+	results, err := javdb.searchMovie(keyword, withCookie)
 	if err != nil {
 		return nil, err
 	}
@@ -193,15 +226,37 @@ func (javdb *JavDB) GetMovieInfoByNumber(number string) (*model.MovieInfo, error
 	// "FC2-1234567". Trying exact matches first also keeps numbers such as
 	// "MDVR-011" from matching "MDVR-11".
 	if result := findResultByNumber(results, keyword, true); result != nil {
-		return javdb.GetMovieInfoByURL(result.Homepage)
+		return javdb.fetchSearchResult(result, withCookie)
 	}
 	if result := findResultByNumber(results, keyword, false); result != nil {
-		return javdb.GetMovieInfoByURL(result.Homepage)
+		return javdb.fetchSearchResult(result, withCookie)
 	}
 	return nil, provider.ErrInfoNotFound
 }
 
-func (javdb *JavDB) GetMovieInfoByURL(rawURL string) (info *model.MovieInfo, err error) {
+// fetchSearchResult fetches the detail page of a search hit. FC2 hits always
+// carry the session cookie; other hits are fetched anonymously and only fall
+// back to the cookie when JavDB redirects them to the login page, which is
+// what happens for login-only amateur entries.
+func (javdb *JavDB) fetchSearchResult(result *model.MovieSearchResult, withCookie bool) (*model.MovieInfo, error) {
+	if withCookie {
+		return javdb.fetchMovieInfo(result.Homepage, true)
+	}
+	return javdb.GetMovieInfoByURL(result.Homepage)
+}
+
+// GetMovieInfoByURL fetches a movie page without the session cookie. Entries
+// that JavDB only shows to logged-in users (typically FC2) are retried once
+// with the cookie, so the session is never used for pages that do not need it.
+func (javdb *JavDB) GetMovieInfoByURL(rawURL string) (*model.MovieInfo, error) {
+	info, err := javdb.fetchMovieInfo(rawURL, false)
+	if err != nil && javdb.sessionCookie() != "" && errors.Is(err, errLoginRequired) {
+		return javdb.fetchMovieInfo(rawURL, true)
+	}
+	return info, err
+}
+
+func (javdb *JavDB) fetchMovieInfo(rawURL string, withCookie bool) (info *model.MovieInfo, err error) {
 	id, err := javdb.ParseMovieIDFromURL(rawURL)
 	if err != nil {
 		return nil, err
@@ -216,11 +271,11 @@ func (javdb *JavDB) GetMovieInfoByURL(rawURL string) (info *model.MovieInfo, err
 		Genres:        []string{},
 	}
 
-	c := javdb.collector()
+	c := javdb.collector(withCookie)
 
 	var reqErr error
 	c.OnResponse(func(r *colly.Response) {
-		reqErr = javdb.responseError(r)
+		reqErr = javdb.responseError(r, withCookie)
 	})
 
 	// Title, JavDB shows a localized title but keeps the original one in a
@@ -327,6 +382,14 @@ func (javdb *JavDB) NormalizeMovieKeyword(keyword string) string {
 	return keyword
 }
 
+// isFC2Keyword reports whether a keyword refers to an FC2 entry, either by its
+// explicit prefix ("FC2-PPV-4752473") or as the bare content id ("4752473").
+// FC2 ids have 5 to 8 digits, currently 7.
+func isFC2Keyword(keyword string) bool {
+	keyword = strings.TrimSpace(keyword)
+	return fc2KeywordRegexp.MatchString(keyword) || fc2DigitsRegexp.MatchString(keyword)
+}
+
 // SearchMovie searches JavDB and drops the results that do not belong to the
 // queried number. JavDB's own search is fuzzy: "MDVR-411" also returns
 // MDVR-441, MDVR-421, MDVR-419 and so on, and only ranks the queried movie
@@ -338,7 +401,7 @@ func (javdb *JavDB) SearchMovie(keyword string) (results []*model.MovieSearchRes
 		return nil, provider.ErrInvalidKeyword
 	}
 
-	results, err = javdb.searchMovie(keyword)
+	results, err = javdb.searchMovie(keyword, isFC2Keyword(keyword))
 	if err != nil || len(results) == 0 {
 		return results, err
 	}
@@ -362,12 +425,12 @@ func narrowSearchResults(results []*model.MovieSearchResult, keyword string) []*
 }
 
 // searchMovie returns JavDB's raw search results, without any filtering.
-func (javdb *JavDB) searchMovie(keyword string) (results []*model.MovieSearchResult, err error) {
-	c := javdb.collector()
+func (javdb *JavDB) searchMovie(keyword string, withCookie bool) (results []*model.MovieSearchResult, err error) {
+	c := javdb.collector(withCookie)
 
 	var reqErr error
 	c.OnResponse(func(r *colly.Response) {
-		reqErr = javdb.responseError(r)
+		reqErr = javdb.responseError(r, withCookie)
 	})
 
 	c.OnXML(`//div[contains(@class, "movie-list")]/div[@class="item"]/a[@class="box"]`, func(e *colly.XMLElement) {
@@ -419,15 +482,16 @@ func init() {
 
 // responseError converts a JavDB response into a meaningful error, so that
 // callers never mistake a Cloudflare challenge page for real content.
-func (javdb *JavDB) responseError(r *colly.Response) error {
+func (javdb *JavDB) responseError(r *colly.Response, withCookie bool) error {
 	switch {
 	case r == nil:
 		return nil
 	case isCloudflareChallenge(r):
 		return errCloudflare
 	case isLoginRedirect(r):
-		// A configured cookie that still lands on the login page has expired.
-		if cookie, _ := javdb.cookie.Load().(string); cookie != "" {
+		// A cookie-carrying request that still lands on the login page has
+		// expired; without the cookie the entry simply needs a login.
+		if withCookie {
 			return errCookieExpired
 		}
 		return errLoginRequired

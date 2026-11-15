@@ -294,14 +294,49 @@ func TestJavDBSetConfigCookie(t *testing.T) {
 
 	javdb := New()
 	// No cookie configured, nothing must be sent.
-	require.NoError(t, javdb.collector().Visit(server.URL))
+	require.NoError(t, javdb.collector(true).Visit(server.URL))
 	assert.NotContains(t, cookie, "_jdb_session")
 
 	config := envconfig.NewConfig()
 	config.Set("cookie", "_jdb_session=abc123")
 	require.NoError(t, javdb.SetConfig(config))
-	require.NoError(t, javdb.collector().Visit(server.URL))
+	// A cookie is only sent for FC2 lookups.
+	require.NoError(t, javdb.collector(false).Visit(server.URL))
+	assert.NotContains(t, cookie, "_jdb_session")
+	require.NoError(t, javdb.collector(true).Visit(server.URL))
 	assert.Contains(t, cookie, "_jdb_session=abc123")
+}
+
+func TestJavDBIsFC2Keyword(t *testing.T) {
+	for _, keyword := range []string{
+		"FC2-4752473",
+		"fc2-4752473",
+		"FC2-PPV-4752473",
+		"FC2PPV-4752473",
+		"FC2PPV4752473",
+		"FC2_PPV_4752473",
+		"FC2-PPV-4752473-1",
+		"FC2-PPV-4798264-cd1",
+		"FC2-4798264-C",
+		"4752473",
+		"123456",
+	} {
+		assert.True(t, isFC2Keyword(keyword), keyword)
+	}
+	for _, keyword := range []string{
+		"",
+		"FC2",
+		"FC2-PPV",
+		"IPVR-328",
+		"259LUXU-1234",
+		"MDVR-411",
+		"1234567-001",
+		"1234",
+		"FC2 素人",
+		"ナース個撮",
+	} {
+		assert.False(t, isFC2Keyword(keyword), keyword)
+	}
 }
 
 func TestJavDBResponseErrorLoginRequired(t *testing.T) {
@@ -317,7 +352,7 @@ func TestJavDBResponseErrorLoginRequired(t *testing.T) {
 	}
 
 	// Without a cookie: "login required" (setup hint).
-	err := javdb.responseError(response("https://javdb.com/login"))
+	err := javdb.responseError(response("https://javdb.com/login"), false)
 	require.Error(t, err)
 	var httpErr *sdkerrors.HTTPError
 	require.ErrorAs(t, err, &httpErr)
@@ -325,15 +360,22 @@ func TestJavDBResponseErrorLoginRequired(t *testing.T) {
 	assert.Contains(t, httpErr.Message, "需要登录")
 	assert.Contains(t, httpErr.Message, "cookie")
 
-	// With an expired cookie configured: "cookie expired" hint.
+	// With a cookie attached: "cookie expired" hint.
 	config := envconfig.NewConfig()
 	config.Set("cookie", "_jdb_session=expired")
 	require.NoError(t, javdb.SetConfig(config))
-	err = javdb.responseError(response("https://javdb.com/login"))
+	err = javdb.responseError(response("https://javdb.com/login"), true)
 	require.Error(t, err)
 	require.ErrorAs(t, err, &httpErr)
 	assert.Contains(t, httpErr.Message, "cookie 已失效")
 
+	// A request without the cookie keeps the "login required" hint even when
+	// a (possibly valid) cookie is configured.
+	err = javdb.responseError(response("https://javdb.com/login"), false)
+	require.Error(t, err)
+	require.ErrorAs(t, err, &httpErr)
+	assert.Contains(t, httpErr.Message, "需要登录")
+
 	// A normal page is not an error.
-	assert.NoError(t, javdb.responseError(response("https://javdb.com/v/Mb4Dbv")))
+	assert.NoError(t, javdb.responseError(response("https://javdb.com/v/Mb4Dbv"), false))
 }
