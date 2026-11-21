@@ -108,10 +108,9 @@ type JavDB struct {
 	*fetch.Fetcher
 	*scraper.Scraper
 
-	// cookie is an optional JavDB session cookie. It is only attached to FC2
-	// lookups: JavDB serves every other number to anonymous visitors, so
-	// keeping the logged-in session away from regular scraping makes it far
-	// less likely that a bulk import gets the account flagged.
+	// cookie is an optional JavDB session cookie. It is only attached to
+	// detail-page fetches: searches always stay anonymous so that a bulk
+	// import never exposes the logged-in session on the high-volume path.
 	cookie atomic.Value // string
 }
 
@@ -137,7 +136,7 @@ func New() *JavDB {
 
 // SetConfig accepts an extra "cookie" value, e.g.
 // MT_MOVIE_PROVIDER_JAVDB__COOKIE="_jdb_session=...", which unlocks the
-// login-only entries (most FC2 and amateur ones).
+// login-only detail pages (most FC2 and amateur entries).
 func (javdb *JavDB) SetConfig(config provider.Config) error {
 	if value, err := config.GetString("cookie"); err == nil {
 		if value = strings.TrimSpace(value); value != "" {
@@ -154,7 +153,7 @@ func (javdb *JavDB) sessionCookie() string {
 }
 
 // collector returns a cloned collector. The session cookie is only attached
-// when withCookie is set, i.e. for FC2 lookups.
+// when withCookie is set, which must only be done for detail-page fetches.
 func (javdb *JavDB) collector(withCookie bool) *colly.Collector {
 	c := javdb.ClonedCollector()
 	c.ParseHTTPErrorResponse = true
@@ -212,11 +211,12 @@ func (javdb *JavDB) GetMovieInfoByNumber(number string) (*model.MovieInfo, error
 		return nil, provider.ErrInvalidID
 	}
 
-	// FC2 entries are the only ones JavDB hides behind a login, so only they
-	// are queried with the session cookie.
+	// The search itself always stays anonymous. FC2 entries are the only ones
+	// JavDB hides behind a login, so only their detail page is fetched with
+	// the session cookie.
 	withCookie := isFC2Keyword(keyword)
 
-	results, err := javdb.searchMovie(keyword, withCookie)
+	results, err := javdb.searchMovie(keyword)
 	if err != nil {
 		return nil, err
 	}
@@ -406,7 +406,7 @@ func (javdb *JavDB) SearchMovie(keyword string) (results []*model.MovieSearchRes
 		return nil, provider.ErrInvalidKeyword
 	}
 
-	results, err = javdb.searchMovie(keyword, isFC2Keyword(keyword))
+	results, err = javdb.searchMovie(keyword)
 	if err != nil || len(results) == 0 {
 		return results, err
 	}
@@ -430,12 +430,13 @@ func narrowSearchResults(results []*model.MovieSearchResult, keyword string) []*
 }
 
 // searchMovie returns JavDB's raw search results, without any filtering.
-func (javdb *JavDB) searchMovie(keyword string, withCookie bool) (results []*model.MovieSearchResult, err error) {
-	c := javdb.collector(withCookie)
+func (javdb *JavDB) searchMovie(keyword string) (results []*model.MovieSearchResult, err error) {
+	// Searches never carry the session cookie, see JavDB.cookie.
+	c := javdb.collector(false)
 
 	var reqErr error
 	c.OnResponse(func(r *colly.Response) {
-		reqErr = javdb.responseError(r, withCookie)
+		reqErr = javdb.responseError(r, false)
 	})
 
 	c.OnXML(`//div[contains(@class, "movie-list")]/div[@class="item"]/a[@class="box"]`, func(e *colly.XMLElement) {
