@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/gocolly/colly/v2"
@@ -17,8 +19,25 @@ import (
 	"github.com/1103020472/metatube-sdk-go/provider/internal/testkit"
 )
 
+// newConfiguredJavdb returns a provider configured with the session cookie
+// from MT_MOVIE_PROVIDER_JAVDB__COOKIE. JavDB serves search only to logged-in
+// users, so online tests that resolve movie numbers skip without it.
+func newConfiguredJavdb(t *testing.T) *JavDB {
+	t.Helper()
+	cookie := strings.TrimSpace(os.Getenv("MT_MOVIE_PROVIDER_JAVDB__COOKIE"))
+	if cookie == "" {
+		t.Skip("set MT_MOVIE_PROVIDER_JAVDB__COOKIE to run JavDB online tests")
+	}
+	javdb := New()
+	config := envconfig.NewConfig()
+	config.Set("cookie", cookie)
+	require.NoError(t, javdb.SetConfig(config))
+	return javdb
+}
+
 func TestJavDB_GetMovieInfoByID(t *testing.T) {
-	testkit.Test(t, New, []string{
+	javdb := newConfiguredJavdb(t)
+	for _, id := range []string{
 		// Movie hashes (native JavDB IDs).
 		"Mb4Dbv",
 		"ZY5eq",
@@ -28,7 +47,12 @@ func TestJavDB_GetMovieInfoByID(t *testing.T) {
 		"MDVR-411",
 		// JavDB lists this one as "LUXU-1234".
 		"259LUXU-1234",
-	})
+	} {
+		info, err := javdb.GetMovieInfoByID(id)
+		require.NoError(t, err, id)
+		require.NotNil(t, info, id)
+		assert.True(t, info.IsValid(), id)
+	}
 }
 
 func TestJavDB_GetMovieInfoByURL(t *testing.T) {
@@ -39,13 +63,18 @@ func TestJavDB_GetMovieInfoByURL(t *testing.T) {
 }
 
 func TestJavDB_SearchMovie(t *testing.T) {
-	testkit.Test(t, New, []string{
+	javdb := newConfiguredJavdb(t)
+	for _, keyword := range []string{
 		"IPVR-328",
 		"SSIS-001",
 		"3DSVR00123",
 		"MDVR-411",
 		"259LUXU-1234",
-	})
+	} {
+		results, err := javdb.SearchMovie(javdb.NormalizeMovieKeyword(keyword))
+		require.NoError(t, err, keyword)
+		require.NotEmpty(t, results, keyword)
+	}
 }
 
 func TestJavDBParseMovieIDFromURL(t *testing.T) {
@@ -282,6 +311,46 @@ func TestJavDBIsCloudflareChallenge(t *testing.T) {
 		Body: []byte("<html><body>JavDB</body></html>"),
 	}))
 	assert.False(t, isCloudflareChallenge(nil))
+}
+
+func TestJavDBResponseErrorBareForbidden(t *testing.T) {
+	headers := &http.Header{}
+	bare := &colly.Response{StatusCode: http.StatusForbidden, Headers: headers}
+	assert.ErrorIs(t, New().responseError(bare, false), errSearchLoginRequired)
+	assert.ErrorIs(t, New().responseError(bare, true), errCookieExpired)
+
+	blocked := &colly.Response{
+		StatusCode: http.StatusForbidden,
+		Headers:    headers,
+		Body:       []byte("<html>Sorry, you have been blocked</html>"),
+	}
+	assert.ErrorIs(t, New().responseError(blocked, false), errCloudflare)
+}
+
+func TestJavDBSearchCarriesCookie(t *testing.T) {
+	var gotCookie string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotCookie = r.Header.Get("Cookie")
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<html><body><div class="movie-list"></div></body></html>`))
+	}))
+	defer server.Close()
+
+	original := searchURL
+	searchURL = server.URL + "/search?q=%s&f=all"
+	defer func() { searchURL = original }()
+
+	javdb := New()
+	_, err := javdb.searchMovie("SSIS-001")
+	require.NoError(t, err)
+	assert.NotContains(t, gotCookie, "_jdb_session")
+
+	config := envconfig.NewConfig()
+	config.Set("cookie", "session-test")
+	require.NoError(t, javdb.SetConfig(config))
+	_, err = javdb.searchMovie("SSIS-001")
+	require.NoError(t, err)
+	assert.Contains(t, gotCookie, "session-test")
 }
 
 func TestJavDBSetConfigCookie(t *testing.T) {

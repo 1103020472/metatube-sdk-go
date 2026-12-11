@@ -37,10 +37,12 @@ const (
 )
 
 const (
-	baseURL   = "https://javdb.com/"
-	movieURL  = "https://javdb.com/v/%s"
-	searchURL = "https://javdb.com/search?q=%s&f=all"
+	baseURL  = "https://javdb.com/"
+	movieURL = "https://javdb.com/v/%s"
 )
+
+// searchURL is a variable so tests can point it at a local server.
+var searchURL = "https://javdb.com/search?q=%s&f=all"
 
 // JavDB identifies a movie by a short hash in its URL
 // (https://javdb.com/v/Mb4Dbv) instead of by the movie number.
@@ -104,6 +106,14 @@ var errCookieExpired = sdkerrors.New(
 	"JavDB cookie 已失效，请重新从浏览器复制 _jdb_session cookie 并更新配置",
 )
 
+// errSearchLoginRequired is returned when JavDB rejects an anonymous search.
+// JavDB serves /search only to logged-in users and answers anonymous (or
+// expired) sessions with a bare 403 instead of redirecting to /login.
+var errSearchLoginRequired = sdkerrors.New(
+	http.StatusUnauthorized,
+	"JavDB 搜索需要登录 cookie：匿名搜索返回 403，请在插件配置中填写 JavDB Cookie",
+)
+
 type JavDB struct {
 	*fetch.Fetcher
 	*scraper.Scraper
@@ -114,9 +124,9 @@ type JavDB struct {
 	// would otherwise leak into every later "anonymous" search.
 	anonymousScraper *scraper.Scraper
 
-	// cookie is an optional JavDB session cookie. It is only attached to
-	// detail-page fetches: searches always stay anonymous so that a bulk
-	// import never exposes the logged-in session on the high-volume path.
+	// cookie is an optional JavDB session cookie. JavDB only serves search
+	// results to logged-in users, so searches carry it when configured.
+	// Detail pages stay anonymous unless they are login-only (FC2 etc).
 	cookie atomic.Value // string
 }
 
@@ -134,11 +144,12 @@ func newJavdbScraper(disableCookies bool) *scraper.Scraper {
 			"Referer":         baseURL,
 			"Accept-Language": "zh-TW,zh;q=0.9,ja;q=0.8,en;q=0.7",
 		}),
-		// JavDB sits behind Cloudflare, keep the request rate low.
+		// JavDB sits behind Cloudflare and bans accounts that scrape too
+		// fast, keep the request rate low.
 		scraper.WithLimit(&colly.LimitRule{
-			DomainGlob:  "*",
-			Parallelism: 2,
-			Delay:       300 * time.Millisecond,
+			DomainGlob:  "javdb.com",
+			Parallelism: 1,
+			Delay:       1 * time.Second,
 		}),
 	}
 	if disableCookies {
@@ -476,12 +487,14 @@ func narrowSearchResults(results []*model.MovieSearchResult, keyword string) []*
 
 // searchMovie returns JavDB's raw search results, without any filtering.
 func (javdb *JavDB) searchMovie(keyword string) (results []*model.MovieSearchResult, err error) {
-	// Searches never carry the session cookie, see JavDB.cookie.
-	c := javdb.collector(false)
+	// JavDB only serves /search to logged-in users: an anonymous request gets
+	// a bare 403 with an empty body. Send the cookie when one is configured.
+	withCookie := javdb.sessionCookie() != ""
+	c := javdb.collector(withCookie)
 
 	var reqErr error
 	c.OnResponse(func(r *colly.Response) {
-		reqErr = javdb.responseError(r, false)
+		reqErr = javdb.responseError(r, withCookie)
 	})
 
 	c.OnXML(`//div[contains(@class, "movie-list")]/div[@class="item"]/a[@class="box"]`, func(e *colly.XMLElement) {
@@ -537,8 +550,6 @@ func (javdb *JavDB) responseError(r *colly.Response, withCookie bool) error {
 	switch {
 	case r == nil:
 		return nil
-	case isCloudflareChallenge(r):
-		return errCloudflare
 	case isLoginRedirect(r):
 		// A cookie-carrying request that still lands on the login page has
 		// expired; without the cookie the entry simply needs a login.
@@ -546,12 +557,31 @@ func (javdb *JavDB) responseError(r *colly.Response, withCookie bool) error {
 			return errCookieExpired
 		}
 		return errLoginRequired
+	case isBareForbidden(r):
+		// JavDB answers anonymous/expired search with an empty 403 instead of
+		// redirecting to /login. A challenge page always has headers or a
+		// body, so an empty 403 is JavDB's own login gate.
+		if withCookie {
+			return errCookieExpired
+		}
+		return errSearchLoginRequired
+	case isCloudflareChallenge(r):
+		return errCloudflare
 	case r.StatusCode == http.StatusNotFound:
 		return provider.ErrInfoNotFound
 	case r.StatusCode != http.StatusOK:
 		return sdkerrors.FromCode(r.StatusCode)
 	}
 	return nil
+}
+
+// isBareForbidden reports whether JavDB returned an empty 403. Cloudflare
+// challenge/block pages always carry either the Cf-Mitigated header or an
+// HTML body, so an empty response is the login gate of JavDB itself.
+func isBareForbidden(r *colly.Response) bool {
+	return r != nil && r.StatusCode == http.StatusForbidden &&
+		(r.Headers == nil || !strings.EqualFold(r.Headers.Get("Cf-Mitigated"), "challenge")) &&
+		len(bytes.TrimSpace(r.Body)) == 0
 }
 
 // isLoginRedirect reports whether the request ended up on JavDB's login page,
