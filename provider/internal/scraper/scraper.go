@@ -1,6 +1,7 @@
 package scraper
 
 import (
+	"net/http/cookiejar"
 	"net/url"
 	"time"
 
@@ -83,3 +84,13 @@ func (s *Scraper) SetProxy(proxyURL string) error { return s.c.SetProxy(proxyURL
 
 // SetRequestTimeout sets timeout for HTTP requests.
 func (s *Scraper) SetRequestTimeout(timeout time.Duration) { s.c.SetRequestTimeout(timeout) }
+
+// ResetCookies replaces the collector's cookie jar with an empty one.
+func (s *Scraper) ResetCookies() error {
+	jar, err := cookiejar.New(nil)
+	if err != nil {
+		return err
+	}
+	s.c.SetCookieJar(jar)
+	return nil
+}

@@ -108,6 +108,12 @@ type JavDB struct {
 	*fetch.Fetcher
 	*scraper.Scraper
 
+	// anonymousScraper has its own HTTP backend and a permanent nil cookie
+	// jar. It must never share the session scraper's cookie jar: Colly's
+	// Clone shares the backend, so a Set-Cookie from a login-only request
+	// would otherwise leak into every later "anonymous" search.
+	anonymousScraper *scraper.Scraper
+
 	// cookie is an optional JavDB session cookie. It is only attached to
 	// detail-page fetches: searches always stay anonymous so that a bulk
 	// import never exposes the logged-in session on the high-volume path.
@@ -116,32 +122,48 @@ type JavDB struct {
 
 func New() *JavDB {
 	return &JavDB{
-		Fetcher: fetch.Default(&fetch.Config{Referer: baseURL}),
-		Scraper: scraper.NewDefaultScraper(
-			Name, baseURL, Priority,
-			language.Chinese,
-			scraper.WithHeaders(map[string]string{
-				"Referer":         baseURL,
-				"Accept-Language": "zh-TW,zh;q=0.9,ja;q=0.8,en;q=0.7",
-			}),
-			// JavDB sits behind Cloudflare, keep the request rate low.
-			scraper.WithLimit(&colly.LimitRule{
-				DomainGlob:  "*",
-				Parallelism: 2,
-				Delay:       300 * time.Millisecond,
-			}),
-		),
+		Fetcher:          fetch.Default(&fetch.Config{Referer: baseURL}),
+		Scraper:          newJavdbScraper(false),
+		anonymousScraper: newJavdbScraper(true),
 	}
 }
 
+func newJavdbScraper(disableCookies bool) *scraper.Scraper {
+	options := []scraper.Option{
+		scraper.WithHeaders(map[string]string{
+			"Referer":         baseURL,
+			"Accept-Language": "zh-TW,zh;q=0.9,ja;q=0.8,en;q=0.7",
+		}),
+		// JavDB sits behind Cloudflare, keep the request rate low.
+		scraper.WithLimit(&colly.LimitRule{
+			DomainGlob:  "*",
+			Parallelism: 2,
+			Delay:       300 * time.Millisecond,
+		}),
+	}
+	if disableCookies {
+		options = append(options, scraper.WithDisableCookies())
+	}
+	return scraper.NewDefaultScraper(
+		Name, baseURL, Priority, language.Chinese, options...)
+}
+
 // SetConfig accepts an extra "cookie" value, e.g.
-// MT_MOVIE_PROVIDER_JAVDB__COOKIE="_jdb_session=...", which unlocks the
+// MT_MOVIE_PROVIDER_JAVDB__COOKIE="<session cookie>", which unlocks the
 // login-only detail pages (most FC2 and amateur entries).
 func (javdb *JavDB) SetConfig(config provider.Config) error {
-	if value, err := config.GetString("cookie"); err == nil {
-		if value = strings.TrimSpace(value); value != "" {
-			javdb.cookie.Store(value)
-		}
+	value, err := config.GetString("cookie")
+	if err != nil {
+		value = ""
+	}
+	value = strings.TrimSpace(value)
+	previous, _ := javdb.cookie.Load().(string)
+	if value == previous {
+		return nil
+	}
+	javdb.cookie.Store(value)
+	if javdb.Scraper != nil {
+		return javdb.Scraper.ResetCookies()
 	}
 	return nil
 }
@@ -155,7 +177,11 @@ func (javdb *JavDB) sessionCookie() string {
 // collector returns a cloned collector. The session cookie is only attached
 // when withCookie is set, which must only be done for detail-page fetches.
 func (javdb *JavDB) collector(withCookie bool) *colly.Collector {
-	c := javdb.ClonedCollector()
+	s := javdb.Scraper
+	if !withCookie && javdb.anonymousScraper != nil {
+		s = javdb.anonymousScraper
+	}
+	c := s.ClonedCollector()
 	c.ParseHTTPErrorResponse = true
 	if cookie := javdb.sessionCookie(); withCookie && cookie != "" {
 		c.OnRequest(func(r *colly.Request) {
@@ -163,6 +189,25 @@ func (javdb *JavDB) collector(withCookie bool) *colly.Collector {
 		})
 	}
 	return c
+}
+
+// SetProxy updates both the session and anonymous collectors.
+func (javdb *JavDB) SetProxy(proxyURL string) error {
+	if err := javdb.Scraper.SetProxy(proxyURL); err != nil {
+		return err
+	}
+	if javdb.anonymousScraper != nil {
+		return javdb.anonymousScraper.SetProxy(proxyURL)
+	}
+	return nil
+}
+
+// SetRequestTimeout updates both the session and anonymous collectors.
+func (javdb *JavDB) SetRequestTimeout(timeout time.Duration) {
+	javdb.Scraper.SetRequestTimeout(timeout)
+	if javdb.anonymousScraper != nil {
+		javdb.anonymousScraper.SetRequestTimeout(timeout)
+	}
 }
 
 func (javdb *JavDB) NormalizeMovieID(id string) string {

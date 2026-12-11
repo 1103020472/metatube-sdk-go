@@ -288,6 +288,13 @@ func TestJavDBSetConfigCookie(t *testing.T) {
 	var cookie string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cookie = r.Header.Get("Cookie")
+		if cookie != "" {
+			http.SetCookie(w, &http.Cookie{
+				Name:  "_jdb_session",
+				Value: "refreshed",
+				Path:  "/",
+			})
+		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write([]byte("<html><body>ok</body></html>"))
 	}))
@@ -299,13 +306,48 @@ func TestJavDBSetConfigCookie(t *testing.T) {
 	assert.NotContains(t, cookie, "_jdb_session")
 
 	config := envconfig.NewConfig()
-	config.Set("cookie", "_jdb_session=abc123")
+	config.Set("cookie", "session-test")
 	require.NoError(t, javdb.SetConfig(config))
 	// A cookie is only sent for FC2 lookups.
 	require.NoError(t, javdb.collector(false).Visit(server.URL))
 	assert.NotContains(t, cookie, "_jdb_session")
 	require.NoError(t, javdb.collector(true).Visit(server.URL))
-	assert.Contains(t, cookie, "_jdb_session=abc123")
+	assert.Contains(t, cookie, "session-test")
+
+	// A login-only response may set _jdb_session. The jar is shared by
+	// Colly clones, so the anonymous collector must not inherit it.
+	require.NoError(t, javdb.collector(false).Visit(server.URL))
+	assert.NotContains(t, cookie, "_jdb_session")
+}
+
+func TestJavDBSetConfigClearsCookieAndJar(t *testing.T) {
+	var cookie string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cookie = r.Header.Get("Cookie")
+		if cookie != "" {
+			http.SetCookie(w, &http.Cookie{
+				Name:  "_jdb_session",
+				Value: "refreshed",
+				Path:  "/",
+			})
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte("<html><body>ok</body></html>"))
+	}))
+	defer server.Close()
+
+	javdb := New()
+	config := envconfig.NewConfig()
+	config.Set("cookie", "session-test")
+	require.NoError(t, javdb.SetConfig(config))
+	require.NoError(t, javdb.collector(true).Visit(server.URL))
+	assert.Contains(t, cookie, "session-test")
+
+	// Removing the runtime key must clear both the configured value and
+	// the refreshed session cookie stored in the collector jar.
+	require.NoError(t, javdb.SetConfig(envconfig.NewConfig()))
+	require.NoError(t, javdb.collector(true).Visit(server.URL))
+	assert.NotContains(t, cookie, "_jdb_session")
 }
 
 func TestJavDBIsFC2Keyword(t *testing.T) {
@@ -363,7 +405,7 @@ func TestJavDBResponseErrorLoginRequired(t *testing.T) {
 
 	// With a cookie attached: "cookie expired" hint.
 	config := envconfig.NewConfig()
-	config.Set("cookie", "_jdb_session=expired")
+	config.Set("cookie", "session-test")
 	require.NoError(t, javdb.SetConfig(config))
 	err = javdb.responseError(response("https://javdb.com/login"), true)
 	require.Error(t, err)
