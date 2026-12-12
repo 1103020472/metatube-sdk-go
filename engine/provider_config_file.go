@@ -110,14 +110,13 @@ func (e *Engine) movieProviderConfigsForPersistence() map[string]map[string]stri
 			continue
 		}
 		envConfig, _ := e.initMovieProviderConfigs.Get(name)
+		envValues := lowerCaseConfigValues(envConfig)
 
 		values := make(map[string]string)
 		for key, value := range editable.Iterator() {
 			key = strings.ToLower(key)
-			if envConfig != nil {
-				if envValue, err := envConfig.GetString(key); err == nil && envValue == value {
-					continue
-				}
+			if envValue, ok := envValues[key]; ok && envValue == value {
+				continue
 			}
 			values[key] = value
 		}
@@ -126,4 +125,22 @@ func (e *Engine) movieProviderConfigsForPersistence() map[string]map[string]stri
 		}
 	}
 	return result
+}
+
+// lowerCaseConfigValues flattens a config into lowercase keys so env-derived
+// values (whose keys stay uppercase, e.g. "PRIORITY") can be compared with
+// runtime keys case-insensitively.
+func lowerCaseConfigValues(config mt.Config) map[string]string {
+	values := make(map[string]string)
+	if config == nil {
+		return values
+	}
+	editable, ok := config.(mt.EditableConfig)
+	if !ok {
+		return values
+	}
+	for key, value := range editable.Iterator() {
+		values[strings.ToLower(key)] = value
+	}
+	return values
 }
