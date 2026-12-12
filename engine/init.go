@@ -14,6 +14,7 @@ func (e *Engine) init() *Engine {
 	e.initFetcher()
 	e.initActorProviders()
 	e.initMovieProviders()
+	e.loadProviderConfigFile()
 	return e
 }
 

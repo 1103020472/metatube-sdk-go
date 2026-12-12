@@ -31,13 +31,29 @@ func (e *Engine) GetMovieProviderConfig(name string) (mt.EditableConfig, bool) {
 
 // SetMovieProviderConfig updates a movie provider's config at runtime,
 // without restarting the server. The config is kept in movieProviderConfigs
-// so that it survives subsequent GetMovieProviderConfig calls.
+// and written to the provider config file (if enabled) so that it also
+// survives a server restart.
 //
 // The following keys are honored (same as init time):
 //   - proxy:   http/socks5 proxy url (provider.ProxySetter)
 //   - timeout: per-request timeout   (provider.RequestTimeoutSetter)
 //   - others:  passed to provider.ConfigSetter as is (e.g. JavDB's "cookie")
 func (e *Engine) SetMovieProviderConfig(name string, config mt.Config) error {
+	// Serialize runtime updates so that the last writer also produces the
+	// last persisted snapshot (snapshot and write must stay in one order).
+	e.providerConfigFileMu.Lock()
+	defer e.providerConfigFileMu.Unlock()
+
+	if err := e.applyMovieProviderConfig(name, config); err != nil {
+		return err
+	}
+	e.writeProviderConfigFile()
+	return nil
+}
+
+// applyMovieProviderConfig applies a movie provider config without persisting
+// it, so restoring the config file on startup does not write it back.
+func (e *Engine) applyMovieProviderConfig(name string, config mt.Config) error {
 	provider, err := e.GetMovieProviderByName(name)
 	if err != nil {
 		return err

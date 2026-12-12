@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"gorm.io/gorm"
@@ -32,6 +33,11 @@ type Engine struct {
 	// Name:Config Case-Insensitive Map
 	actorProviderConfigs *maps.CaseInsensitiveMap[mt.Config]
 	movieProviderConfigs *maps.CaseInsensitiveMap[mt.Config]
+	// Runtime movie provider configs are persisted to this JSON file so
+	// that the JavDB cookie and on_miss switch survive a server restart.
+	// Empty means persistence is disabled.
+	providerConfigFile   string
+	providerConfigFileMu sync.Mutex
 	// Movie provider configs from env (MT_MOVIE_PROVIDER_*), captured at
 	// init time so runtime queries can still see them.
 	initMovieProviderConfigs *maps.CaseInsensitiveMap[mt.Config]
@@ -55,14 +61,14 @@ func New(db *gorm.DB, opts ...Option) *Engine {
 		name:    DefaultEngineName,
 		timeout: DefaultRequestTimeout,
 		// pre-initialize case-insensitive maps.
-		actorProviderConfigs: maps.NewCaseInsensitiveMap[mt.Config](),
-		movieProviderConfigs: maps.NewCaseInsensitiveMap[mt.Config](),
+		actorProviderConfigs:     maps.NewCaseInsensitiveMap[mt.Config](),
+		movieProviderConfigs:     maps.NewCaseInsensitiveMap[mt.Config](),
 		initMovieProviderConfigs: maps.NewCaseInsensitiveMap[mt.Config](),
-		actorProviders:       maps.NewCaseInsensitiveMap[mt.ActorProvider](),
-		movieProviders:       maps.NewCaseInsensitiveMap[mt.MovieProvider](),
-		actorSearchCache:     newActorSearchCache(),
-		actorHostProviders:   maps.NewCaseInsensitiveMap[[]mt.ActorProvider](),
-		movieHostProviders:   maps.NewCaseInsensitiveMap[[]mt.MovieProvider](),
+		actorProviders:           maps.NewCaseInsensitiveMap[mt.ActorProvider](),
+		movieProviders:           maps.NewCaseInsensitiveMap[mt.MovieProvider](),
+		actorSearchCache:         newActorSearchCache(),
+		actorHostProviders:       maps.NewCaseInsensitiveMap[[]mt.ActorProvider](),
+		movieHostProviders:       maps.NewCaseInsensitiveMap[[]mt.MovieProvider](),
 	}
 	// apply options.
 	for _, opt := range opts {

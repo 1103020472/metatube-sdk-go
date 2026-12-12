@@ -12,6 +12,7 @@ import (
 	"github.com/1103020472/metatube-sdk-go/database"
 	"github.com/1103020472/metatube-sdk-go/engine"
 	"github.com/1103020472/metatube-sdk-go/internal/envconfig"
+	"github.com/1103020472/metatube-sdk-go/internal/providerconfig"
 	"github.com/1103020472/metatube-sdk-go/route"
 	"github.com/1103020472/metatube-sdk-go/route/auth"
 )
@@ -22,6 +23,9 @@ var Config = &struct {
 	Port  string
 	Token string
 	DSN   string
+
+	// provider config persistence
+	ProviderConfigFile string
 
 	// engine config
 	RequestTimeout time.Duration
@@ -48,6 +52,7 @@ func init() {
 	flag.StringVar(&Config.Port, "port", "8080", "Port number of server")
 	flag.StringVar(&Config.Token, "token", "", "Token to access server")
 	flag.StringVar(&Config.DSN, "dsn", "", "Database Service Name")
+	flag.StringVar(&Config.ProviderConfigFile, "provider-config-file", "", "JSON file to persist runtime provider configs (default: next to the sqlite database)")
 	flag.DurationVar(&Config.RequestTimeout, "request-timeout", engine.DefaultRequestTimeout, "Timeout per request")
 	flag.IntVar(&Config.DBMaxIdleConns, "db-max-idle-conns", 0, "Database max idle connections")
 	flag.IntVar(&Config.DBMaxOpenConns, "db-max-open-conns", 0, "Database max open connections")
@@ -90,6 +95,16 @@ func Router(names ...string) *gin.Engine {
 	// set movie provider configs if any
 	for provider, config := range envconfig.MovieProviderConfigs.Iterator() {
 		opts = append(opts, engine.WithMovieProviderConfig(provider, config))
+	}
+
+	// persist runtime provider configs (javdb cookie, on_miss, ...)
+	providerConfigFile := Config.ProviderConfigFile
+	if providerConfigFile == "" {
+		providerConfigFile = providerconfig.PathFromDSN(Config.DSN)
+	}
+	if providerConfigFile != "" {
+		log.Printf("Provider config file: %s", providerConfigFile)
+		opts = append(opts, engine.WithProviderConfigFile(providerConfigFile))
 	}
 
 	app := engine.New(db, opts...)
