@@ -87,18 +87,25 @@ func (e *Engine) SearchMovie(keyword, name string, fallback bool) ([]*model.Movi
 	return e.searchMovie(keyword, provider, fallback)
 }
 
-func (e *Engine) searchMovieAll(keyword string) (results []*model.MovieSearchResult, err error) {
-	type response struct {
-		Results   []*model.MovieSearchResult
-		Error     error
-		Provider  mt.MovieProvider
-		StartTime time.Time
-		EndTime   time.Time
-	}
-	respCh := make(chan response)
+type movieSearchResponse struct {
+	Results   []*model.MovieSearchResult
+	Error     error
+	Provider  mt.MovieProvider
+	StartTime time.Time
+	EndTime   time.Time
+}
 
+// searchMovieProviders searches the given providers concurrently and returns
+// the merged results plus one log fragment per provider.
+func (e *Engine) searchMovieProviders(keyword string, providers []mt.MovieProvider) (
+	results []*model.MovieSearchResult, logParts []string) {
+	if len(providers) == 0 {
+		return nil, nil
+	}
+
+	respCh := make(chan movieSearchResponse)
 	var wg sync.WaitGroup
-	for _, provider := range e.movieProviders.Iterator() {
+	for _, provider := range providers {
 		wg.Add(1)
 		// Goroutine started time.
 		startTime := time.Now()
@@ -106,7 +113,7 @@ func (e *Engine) searchMovieAll(keyword string) (results []*model.MovieSearchRes
 		go func(provider mt.MovieProvider) {
 			defer wg.Done()
 			innerResults, innerErr := e.searchMovie(keyword, provider, false)
-			respCh <- response{
+			respCh <- movieSearchResponse{
 				Results:   innerResults,
 				Error:     innerErr,
 				Provider:  provider,
@@ -121,28 +128,82 @@ func (e *Engine) searchMovieAll(keyword string) (results []*model.MovieSearchRes
 		close(respCh)
 	}()
 
-	ds := make([]string, 0, e.movieProviders.Len())
-	// response channel.
 	for resp := range respCh {
-		ds = append(ds, func(a, b, c any) string {
-			if c == nil {
-				c = "no error"
-			}
-			return fmt.Sprintf("%s(%s):<%v>", a, b, c)
-		}(
-			resp.Provider.Name(),
-			resp.EndTime.Sub(resp.StartTime),
-			resp.Error,
-		))
-
+		errText := "no error"
+		if resp.Error != nil {
+			errText = resp.Error.Error()
+		}
+		logParts = append(logParts, fmt.Sprintf("%s(%s):<%s>",
+			resp.Provider.Name(), resp.EndTime.Sub(resp.StartTime), errText))
 		if resp.Error != nil {
 			continue
 		}
 		results = append(results, resp.Results...)
 	}
-
-	e.logger.Printf("Search keyword %s: %s", keyword, strings.Join(ds, " | "))
 	return
+}
+
+// searchMovieAll searches the keyword from all providers. Providers marked as
+// on-miss (e.g. JavDB) are deferred to a second phase and only searched when
+// the primary providers did not return an exact number match. This keeps
+// login-only/risk-controlled sources out of the hot path of bulk scraping.
+func (e *Engine) searchMovieAll(keyword string) (results []*model.MovieSearchResult, err error) {
+	var primary, deferred []mt.MovieProvider
+	for _, provider := range e.movieProviders.Iterator() {
+		if e.movieProviderOnMiss(provider) {
+			deferred = append(deferred, provider)
+		} else {
+			primary = append(primary, provider)
+		}
+	}
+
+	results, logParts := e.searchMovieProviders(keyword, primary)
+	if len(deferred) > 0 {
+		names := make([]string, 0, len(deferred))
+		for _, provider := range deferred {
+			names = append(names, provider.Name())
+		}
+		if hasExactMovieMatch(keyword, results) {
+			logParts = append(logParts, fmt.Sprintf("on-miss skipped:<%s>", strings.Join(names, ",")))
+		} else {
+			logParts = append(logParts, fmt.Sprintf("on-miss triggered:<%s>", strings.Join(names, ",")))
+			deferredResults, deferredParts := e.searchMovieProviders(keyword, deferred)
+			results = append(results, deferredResults...)
+			logParts = append(logParts, deferredParts...)
+		}
+	}
+
+	e.logger.Printf("Search keyword %s: %s", keyword, strings.Join(logParts, " | "))
+	return results, nil
+}
+
+// movieProviderOnMiss reports whether a provider is deferred to the second
+// search phase. The runtime/env config key "on_miss" wins; otherwise the
+// provider's own default applies.
+func (e *Engine) movieProviderOnMiss(provider mt.MovieProvider) bool {
+	if config, ok := e.GetMovieProviderConfig(provider.Name()); ok {
+		if onMiss, err := config.GetBool("on_miss"); err == nil {
+			return onMiss
+		}
+	}
+	if deferred, ok := provider.(mt.DeferredSearcher); ok {
+		return deferred.DeferredByDefault()
+	}
+	return false
+}
+
+// hasExactMovieMatch reports whether any valid result refers to the searched
+// number. Label rewrites such as "3DSVR00123" → "DSVR-123" are tolerated.
+func hasExactMovieMatch(keyword string, results []*model.MovieSearchResult) bool {
+	for _, result := range results {
+		if result == nil || !result.IsValid() {
+			continue
+		}
+		if number.SameNumber(result.Number, keyword) {
+			return true
+		}
+	}
+	return false
 }
 
 // SearchMovieAll searches the keyword from all providers.

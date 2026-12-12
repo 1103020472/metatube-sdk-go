@@ -32,6 +32,68 @@ func Trim(s string) string {
 	return strings.TrimSpace(s)
 }
 
+var (
+	nonAlnumRe = regexp.MustCompile(`[^A-Z\d]`)
+	digitRe    = regexp.MustCompile(`\d+`)
+)
+
+// NormalizeNumber strips every separator from a movie number and upper-cases
+// it, so that "IPVR-328", "ipvr328" and "IPVR_328" compare as equal.
+func NormalizeNumber(s string) string {
+	return nonAlnumRe.ReplaceAllString(strings.ToUpper(s), "")
+}
+
+// SameNumber reports whether two movie numbers refer to the same movie even
+// when one side rewrites the label prefix, e.g. "259LUXU-1234" vs
+// "LUXU-1234", "3DSVR00123" vs "DSVR-123" or "FC2-PPV-1234567" vs
+// "FC2-1234567". The trailing digits still have to match exactly; only the
+// letters and leading zeros are allowed to differ in the known ways.
+func SameNumber(a, b string) bool {
+	digits := trailingDigits(a)
+	if digits == "" || digits != trailingDigits(b) {
+		return false
+	}
+	// Index prefixes such as "259LUXU-1234" and "3DSVR00123" are dropped, so
+	// compare the label part before the trailing digits.
+	aLabels, bLabels := labelPart(a), labelPart(b)
+	if aLabels == bLabels {
+		return true
+	}
+	// JavDB also rewrites FC2-PPV-1234567 as FC2-1234567.
+	isFC2 := func(label string) bool {
+		return label == "FC" || label == "FCPPV" ||
+			label == "FC2" || label == "FC2PPV"
+	}
+	return isFC2(aLabels) && isFC2(bLabels)
+}
+
+// trailingDigits returns the last group of digits of a movie number, so that
+// "LUXU-1234" and "259LUXU-1234" both yield "1234". Leading zeros are ignored.
+func trailingDigits(s string) string {
+	runs := digitRe.FindAllString(s, -1)
+	if len(runs) == 0 {
+		return ""
+	}
+	if digits := strings.TrimLeft(runs[len(runs)-1], "0"); digits != "" {
+		return digits
+	}
+	return "0"
+}
+
+// labelPart returns the label part of a movie number: everything before the
+// trailing digit run, without separators and leading index digits. So
+// "3DSVR00123" yields "DSVR", "259LUXU-1234" yields "LUXU" and
+// "FC2-PPV-1234567" yields "FC2PPV".
+func labelPart(s string) string {
+	runs := digitRe.FindAllStringIndex(s, -1)
+	if len(runs) == 0 {
+		return NormalizeNumber(s)
+	}
+	head := s[:runs[len(runs)-1][0]]
+	head = nonAlnumRe.ReplaceAllString(strings.ToUpper(head), "")
+	return strings.TrimLeft(head, "0123456789")
+}
+
 // IsUncensored returns true if the number is belonged to uncensored movie.
 // It should be noted that this function is not accurate and can only be
 // used to detect number of some certain movie studio.

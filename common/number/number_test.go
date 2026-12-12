@@ -200,6 +200,36 @@ func TestTrim(t *testing.T) {
 	}
 }
 
+func TestSameNumber(t *testing.T) {
+	for _, unit := range []struct {
+		a, b string
+		want bool
+	}{
+		{"SSIS-001", "SSIS-001", true},
+		{"ssis-001", "SSIS001", true},
+		{"ABP-030", "ABP-30", true},
+		{"3DSVR00123", "DSVR-123", true},
+		{"DSVR-0123", "3DSVR-123", true},
+		{"259LUXU-1234", "LUXU-1234", true},
+		{"FC2-PPV-1234567", "FC2-1234567", true},
+		{"FC2PPV1234567", "FC2-1234567", true},
+		{"ABP-030", "ABP-031", false},
+		{"ABP-030", "KABP-030", false},
+		{"FC2-1234567", "FC3-1234567", false},
+		{"", "", false},
+		{"SSIS-001", "", false},
+	} {
+		assert.Equal(t, unit.want, SameNumber(unit.a, unit.b), "%s vs %s", unit.a, unit.b)
+		assert.Equal(t, unit.want, SameNumber(unit.b, unit.a), "%s vs %s", unit.b, unit.a)
+	}
+}
+
+func TestNormalizeNumber(t *testing.T) {
+	assert.Equal(t, "IPVR328", NormalizeNumber("ipvr-328"))
+	assert.Equal(t, "IPVR328", NormalizeNumber("IPVR_328"))
+	assert.Equal(t, "", NormalizeNumber(""))
+}
+
 func TestIsUncensored(t *testing.T) {
 	for _, unit := range []struct {
 		orig string

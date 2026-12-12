@@ -16,6 +16,7 @@ import (
 	"golang.org/x/text/language"
 
 	"github.com/1103020472/metatube-sdk-go/common/fetch"
+	"github.com/1103020472/metatube-sdk-go/common/number"
 	"github.com/1103020472/metatube-sdk-go/common/parser"
 	sdkerrors "github.com/1103020472/metatube-sdk-go/errors"
 	"github.com/1103020472/metatube-sdk-go/model"
@@ -25,10 +26,11 @@ import (
 )
 
 var (
-	_ provider.MovieProvider = (*JavDB)(nil)
-	_ provider.MovieSearcher = (*JavDB)(nil)
-	_ provider.Fetcher       = (*JavDB)(nil)
-	_ provider.ConfigSetter  = (*JavDB)(nil)
+	_ provider.MovieProvider    = (*JavDB)(nil)
+	_ provider.MovieSearcher    = (*JavDB)(nil)
+	_ provider.Fetcher          = (*JavDB)(nil)
+	_ provider.ConfigSetter     = (*JavDB)(nil)
+	_ provider.DeferredSearcher = (*JavDB)(nil)
 )
 
 const (
@@ -54,15 +56,6 @@ var movieIDRegexp = regexp.MustCompile(`(?i)^/v/([a-z\d]+)`)
 var vrNumberRegexp = regexp.MustCompile(`^3?(DSVR|VRKM|SAVR)[-_]?(\d+)$`)
 
 var scoreRegexp = regexp.MustCompile(`(\d+(?:\.\d+)?)\s*分`)
-
-var nonAlnumRegexp = regexp.MustCompile(`[^A-Z\d]`)
-
-// digitRegexp and letterRegexp are used to compare movie numbers regardless of
-// the label prefixes JavDB adds or drops.
-var (
-	digitRegexp  = regexp.MustCompile(`\d+`)
-	letterRegexp = regexp.MustCompile(`[A-Za-z]`)
-)
 
 // fullNumberRegexp matches a complete movie number such as "MDVR-411",
 // "SSIS001", "259LUXU-1234" or "FC2-PPV-1234567". Titles contain spaces or
@@ -137,6 +130,13 @@ func New() *JavDB {
 		anonymousScraper: newJavdbScraper(true),
 	}
 }
+
+// DeferredByDefault keeps JavDB out of the concurrent search fan-out: it is
+// only queried when the primary providers did not return an exact number
+// match. JavDB is the only source for FC2/amateur entries, so those still fall
+// back to it, while a bulk import of regular titles no longer spends a JavDB
+// session request (and account risk) on every item.
+func (javdb *JavDB) DeferredByDefault() bool { return true }
 
 func newJavdbScraper(disableCookies bool) *scraper.Scraper {
 	options := []scraper.Option{
@@ -637,60 +637,14 @@ func parseScore(s string) float64 {
 	return 0
 }
 
-// normalizeNumber strips every separator from a movie number so that
-// "IPVR-328", "ipvr328" and "IPVR_328" compare as equal.
-func normalizeNumber(s string) string {
-	return nonAlnumRegexp.ReplaceAllString(strings.ToUpper(s), "")
-}
-
-// trailingDigits returns the last group of digits of a movie number, so that
-// "LUXU-1234" and "259LUXU-1234" both yield "1234". Leading zeros are ignored.
-func trailingDigits(s string) string {
-	runs := digitRegexp.FindAllString(s, -1)
-	if len(runs) == 0 {
-		return ""
-	}
-	if digits := strings.TrimLeft(runs[len(runs)-1], "0"); digits != "" {
-		return digits
-	}
-	return "0"
-}
-
-// lettersOnly returns the letters of a movie number in upper case, so that
-// "FC2-PPV-1234567" yields "FCPPV".
-func lettersOnly(s string) string {
-	return strings.Join(letterRegexp.FindAllString(strings.ToUpper(s), -1), "")
-}
-
-// sameNumber reports whether two movie numbers refer to the same movie even
-// though JavDB spells them differently. JavDB drops some label prefixes, e.g.
-// "259LUXU-1234" is listed as "LUXU-1234" and "FC2-PPV-1234567" as
-// "FC2-1234567", so the letters only need to be compatible while the trailing
-// digits have to match exactly.
-func sameNumber(a, b string) bool {
-	digits := trailingDigits(a)
-	if digits == "" || digits != trailingDigits(b) {
-		return false
-	}
-	aLetters, bLetters := lettersOnly(a), lettersOnly(b)
-	if aLetters == bLetters {
-		return true
-	}
-	// JavDB also rewrites FC2-PPV-1234567 as FC2-1234567.
-	isFC2 := func(letters string) bool {
-		return letters == "FC" || letters == "FCPPV"
-	}
-	return isFC2(aLetters) && isFC2(bLetters)
-}
-
 // matchesNumber reports whether a number refers to the wanted one. When exact
 // is set, the numbers have to be identical; otherwise JavDB's rewrites of the
 // label prefix are tolerated as well.
-func matchesNumber(number, wanted string, exact bool) bool {
-	if normalizeNumber(number) == normalizeNumber(wanted) {
+func matchesNumber(got, wanted string, exact bool) bool {
+	if number.NormalizeNumber(got) == number.NormalizeNumber(wanted) {
 		return true
 	}
-	return !exact && sameNumber(number, wanted)
+	return !exact && number.SameNumber(got, wanted)
 }
 
 // findResultByNumber returns the first result referring to the wanted number.

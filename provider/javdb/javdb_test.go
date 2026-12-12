@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/1103020472/metatube-sdk-go/common/number"
 	sdkerrors "github.com/1103020472/metatube-sdk-go/errors"
 	"github.com/1103020472/metatube-sdk-go/internal/envconfig"
 	"github.com/1103020472/metatube-sdk-go/model"
@@ -123,25 +124,9 @@ func TestJavDBParseScore(t *testing.T) {
 }
 
 func TestJavDBNormalizeNumber(t *testing.T) {
-	assert.Equal(t, "IPVR328", normalizeNumber("ipvr-328"))
-	assert.Equal(t, "IPVR328", normalizeNumber("IPVR_328"))
-	assert.Equal(t, "3DSVR123", normalizeNumber("3DSVR-123"))
-}
-
-func TestJavDBTrailingDigits(t *testing.T) {
-	assert.Equal(t, "1234", trailingDigits("LUXU-1234"))
-	assert.Equal(t, "1234", trailingDigits("259LUXU-1234"))
-	assert.Equal(t, "1234567", trailingDigits("FC2-PPV-1234567"))
-	assert.Equal(t, "123", trailingDigits("3DSVR00123"))
-	assert.Equal(t, "0", trailingDigits("HEYZO-000"))
-	assert.Equal(t, "", trailingDigits("MDVR"))
-}
-
-func TestJavDBLettersOnly(t *testing.T) {
-	assert.Equal(t, "FCPPV", lettersOnly("FC2-PPV-1234567"))
-	assert.Equal(t, "LUXU", lettersOnly("259LUXU-1234"))
-	assert.Equal(t, "MDVR", lettersOnly("mdvr-411"))
-	assert.Equal(t, "", lettersOnly("123-456"))
+	assert.Equal(t, "IPVR328", number.NormalizeNumber("ipvr-328"))
+	assert.Equal(t, "IPVR328", number.NormalizeNumber("IPVR_328"))
+	assert.Equal(t, "3DSVR123", number.NormalizeNumber("3DSVR-123"))
 }
 
 func TestJavDBSameNumber(t *testing.T) {
@@ -165,8 +150,8 @@ func TestJavDBSameNumber(t *testing.T) {
 		{`MDVR-411`, `MIDA-411`, false},
 		{`MBR-AB041`, `MBR-041`, false},
 	} {
-		assert.Equal(t, tt.match, sameNumber(tt.a, tt.b), "%s vs %s", tt.a, tt.b)
-		assert.Equal(t, tt.match, sameNumber(tt.b, tt.a), "%s vs %s", tt.b, tt.a)
+		assert.Equal(t, tt.match, number.SameNumber(tt.a, tt.b), "%s vs %s", tt.a, tt.b)
+		assert.Equal(t, tt.match, number.SameNumber(tt.b, tt.a), "%s vs %s", tt.b, tt.a)
 	}
 }
 

@@ -41,6 +41,19 @@ type MovieSearcher interface {
 	NormalizeMovieKeyword(Keyword string) string
 }
 
+// DeferredSearcher is implemented by movie providers that should only be
+// searched when the primary providers did not return an exact number match.
+//
+// It keeps login-only or risk-controlled sources (e.g. JavDB) out of the hot
+// path of bulk scraping: a normal title that another source resolves exactly
+// never reaches them, while their exclusive entries (FC2, amateur numbers)
+// still fall back to them. The behaviour can be overridden per provider with
+// the runtime config key "on_miss".
+type DeferredSearcher interface {
+	// DeferredByDefault reports whether the provider is on-miss by default.
+	DeferredByDefault() bool
+}
+
 type MovieReviewer interface {
 	// GetMovieReviewsByID gets the user reviews of given movie id.
 	GetMovieReviewsByID(id string) ([]*model.MovieReviewDetail, error)
