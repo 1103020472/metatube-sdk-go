@@ -1,9 +1,13 @@
 package avleague
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/1103020472/metatube-sdk-go/model"
 	"github.com/1103020472/metatube-sdk-go/provider/internal/testkit"
@@ -44,6 +48,7 @@ func TestAVLeague_GetActorInfoByID(t *testing.T) {
 		"36672",
 		"32759",
 		"36736",
+		"39289",
 	})
 }
 
@@ -62,7 +67,73 @@ func TestAVLeague_SearchActor(t *testing.T) {
 		"白川ゆず",
 		"美竹すず",
 		"宇流木さら",
+		"桃尻うらら",
 	})
+}
+
+func TestSearchActorCurrentMarkup(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<main id="contents" class="search-results">
+<h1>「桃尻うらら」の検索結果（1人）</h1>
+<div class="l"><article class="l-box">
+<a class="l-pic" href="/actress/39289.html" aria-label="桃尻うららの詳細"><img src="/image/act/39289/39289-0.jpg" loading="eager" alt="桃尻うらら"></a>
+<div class="l-name"><a href="/actress/39289.html">桃尻うらら</a></div>
+</article></div>
+</main>`))
+	}))
+	defer server.Close()
+
+	original := searchURL
+	searchURL = server.URL + "/search/search.php?k=%s"
+	defer func() { searchURL = original }()
+
+	results, err := New().SearchActor("桃尻うらら")
+	require.NoError(t, err)
+	require.Len(t, results, 1)
+	assert.Equal(t, "39289", results[0].ID)
+	assert.Equal(t, "桃尻うらら", results[0].Name)
+	assert.Equal(t, "AV-LEAGUE", results[0].Provider)
+	assert.Equal(t, server.URL+"/actress/39289.html", results[0].Homepage)
+	assert.Equal(t, []string{server.URL + "/image/act/39289/39289-0.jpg"}, []string(results[0].Images))
+}
+
+func TestParseAvLeagueActorDetailCurrentMarkup(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(`<html><head>
+<title>桃尻うららの最新作・無料動画・プロフィール｜AVリーグ</title>
+<meta property="og:image" content="https://www.av-league.com/image/act/39289/39289-0.webp">
+</head><body>
+<div id="pan"><span>桃尻うらら</span></div>
+<main id="contents">
+<h1 id="j-prof">桃尻うらら（ももじりうらら）</h1>
+<div class="i-pic-box"><div class="i-pic"><img src="/image/act/39289/39289-0.webp" alt="桃尻うらら"></div></div>
+<div class="info"><table class="info-tbl">
+<tr><th scope="row">3サイズ</th><td>B:99（I） / W:59 / H:89</td></tr>
+<tr><th scope="row">身長</th><td>165cm</td></tr>
+<tr><th scope="row">血液型</th><td>-</td></tr>
+<tr><th scope="row">生年月日</th><td>2004年11月11日（22歳）</td></tr>
+<tr><th scope="row">出身</th><td><a href="/pref">神奈川県</a></td></tr>
+<tr><th scope="row">デビュー</th><td>2026年5月15日</td></tr>
+<tr><th scope="row">Twitter</th><td>-</td></tr>
+<tr><th scope="row">タグ</th><td><a href="/ctag/50">20代</a>、<a href="/ctag/27">巨乳</a></td></tr>
+</table></div>
+</main></body></html>`))
+	}))
+	defer server.Close()
+
+	info, err := New().parseAvLeagueActorDetail(server.URL+"/actress/39289.html", "39289")
+	require.NoError(t, err)
+	assert.Equal(t, "39289", info.ID)
+	assert.Equal(t, "桃尻うらら", info.Name)
+	assert.Equal(t, "B:99 / W:59 / H:89", info.Measurements)
+	assert.Equal(t, "I", info.CupSize)
+	assert.Equal(t, 165, info.Height)
+	assert.Equal(t, "", info.BloodType)
+	assert.Equal(t, 2004, time.Time(info.Birthday).Year())
+	assert.Equal(t, []string{server.URL + "/image/act/39289/39289-0.webp"}, []string(info.Images))
+	assert.Equal(t, []string{"20代", "巨乳"}, []string(info.Tags))
 }
 
 // TestIsCloudflareChallengeTitle Cloudflare 挑战页标题识别。
@@ -70,12 +141,12 @@ func TestAVLeague_SearchActor(t *testing.T) {
 // 不能返回空资料 —— 否则 engine 会转成 500，客户端会无限重试。
 func TestIsCloudflareChallengeTitle(t *testing.T) {
 	cases := map[string]bool{
-		"One moment, please...": true,
+		"One moment, please...":     true,
 		"  one moment, please...  ": true,
-		"少々お待ちください…":            true,
-		"Loader":                true,
-		"三上悠亜 | AV女優名鑑":         false,
-		"":                      false,
+		"少々お待ちください…":                true,
+		"Loader":                    true,
+		"三上悠亜 | AV女優名鑑":             false,
+		"":                          false,
 	}
 
 	for title, want := range cases {

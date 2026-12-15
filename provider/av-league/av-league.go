@@ -31,10 +31,11 @@ const (
 )
 
 const (
-	baseURL   = "https://www.av-league.com/"
-	actorURL  = "https://www.av-league.com/actress/%s.html"
-	searchURL = "https://www.av-league.com/search/search.php?k=%s"
+	baseURL  = "https://www.av-league.com/"
+	actorURL = "https://www.av-league.com/actress/%s.html"
 )
+
+var searchURL = "https://www.av-league.com/search/search.php?k=%s"
 
 // av-wiki 相关：av-league 与 av-wiki 的演员资料会合并返回（av-league 优先）。
 const (
@@ -190,14 +191,20 @@ func (avl *AVLeague) parseAvLeagueActorDetail(rawURL, id string) (info *model.Ac
 	})
 
 	// Fields
-	c.OnXML(`//*[@id="contents"]//table/tbody/tr`, func(e *colly.XMLElement) {
+	c.OnXML(`//*[@id="contents"]//table[contains(@class,"info-tbl")]//tr | //*[@id="contents"]//table/tbody/tr`, func(e *colly.XMLElement) {
 		row := strings.TrimSpace(e.ChildText(`.//th`))
 		data := strings.TrimSpace(e.ChildText(`.//td`))
-		if data == "不明" || data == "なし" {
+		if data == "不明" || data == "なし" || data == "-" {
 			return // ignore unknown
 		}
 		// lj-增加推特和ins的超链接，以及演员标签
 		switch row {
+		case "別名", "別名義":
+			for _, alias := range strings.Split(data, "、") {
+				if alias = strings.TrimSpace(alias); alias != "" {
+					info.Aliases = append(info.Aliases, alias)
+				}
+			}
 		case "3サイズ":
 			B, W, H, Cup := parseMeasurements(data)
 			// lj-任何一个不为0，都能转换
@@ -278,21 +285,24 @@ func (avl *AVLeague) SearchActor(keyword string) (results []*model.ActorSearchRe
 func (avl *AVLeague) searchAvLeagueActor(keyword string) (results []*model.ActorSearchResult, err error) {
 	c := avl.ClonedCollector()
 
-	c.OnXML(`//*[@id="contents"]/div/div`, func(e *colly.XMLElement) {
+	c.OnXML(`//*[@id="contents"]//article[contains(@class,"l-box")]`, func(e *colly.XMLElement) {
 		homepage := e.Request.AbsoluteURL(
 			e.ChildAttr(`.//div[@class="l-name"]/a`, "href"))
 		id, _ := avl.ParseActorIDFromURL(homepage)
 		// Name
 		actor := strings.TrimSpace(e.ChildText(`.//div[@class="l-name"]/a`))
+		if actor == "" || homepage == "" {
+			return
+		}
 		// lj-还不清楚演员的多张图片是怎么来的，知道的话看下是否有优化空间
 		// Images
 		var images []string
 		// lj-优先取懒加载属性 data-layzr；部分页面（如新演员）直接用普通 src
 		// 且 loading="eager"，此时回退到 src，否则搜索结果的 images 会是空的，
 		// 导致客户端误判“AV-LEAGUE 无头像”而回退到 Gfriends。
-		if img := e.ChildAttr(`.//div[@class="l-pic"]/a/img`, "data-layzr" /* lazy loading */); img != "" {
+		if img := e.ChildAttr(`.//a[@class="l-pic"]/img`, "data-layzr" /* lazy loading */); img != "" {
 			images = []string{e.Request.AbsoluteURL(img)}
-		} else if img := e.ChildAttr(`.//div[@class="l-pic"]/a/img`, "src"); img != "" {
+		} else if img := e.ChildAttr(`.//a[@class="l-pic"]/img`, "src"); img != "" {
 			images = []string{e.Request.AbsoluteURL(img)}
 		}
 
