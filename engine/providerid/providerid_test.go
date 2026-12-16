@@ -25,6 +25,12 @@ func TestParse(t *testing.T) {
 		{"JavBus:HMN-095:0", ProviderID{"JavBus", "HMN-095"}},
 		{"JavBus:HMN-095:0.90", ProviderID{"JavBus", "HMN-095"}},
 		{"JavBus:HMN%2D095", ProviderID{"JavBus", "HMN-095"}},
+		{"JavDB:KOBA::False", ProviderID{"JavDB", "KOBA"}},
+		{"JavDB:KOBA::True", ProviderID{"JavDB", "KOBA"}},
+		{"JavDB:KOBA::false", ProviderID{"JavDB", "KOBA"}},
+		{"JavDB:KOBA:1:False", ProviderID{"JavDB", "KOBA"}},
+		{"JavDB:KOBA:0.5:True", ProviderID{"JavDB", "KOBA"}},
+		{"AVBASE:dmm:ssis899:0.99:False", ProviderID{"AVBASE", "dmm:ssis899"}},
 	} {
 		t.Run(unit.rawPID, func(t *testing.T) {
 			pid, err := Parse(unit.rawPID)

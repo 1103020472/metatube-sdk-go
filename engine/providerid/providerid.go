@@ -35,7 +35,7 @@ func New(provider, id string) (ProviderID, error) {
 
 func Parse(s string) (ProviderID, error) {
 	const separator = ":"
-	provider, id, found := strings.Cut(trimPosSuffix(s), separator)
+	provider, id, found := strings.Cut(trimSuffixes(s), separator)
 	if !found {
 		return ProviderID{}, ErrInvalidProviderID
 	}
@@ -77,8 +77,12 @@ func (pid *ProviderID) UnmarshalText(text []byte) error {
 	return nil
 }
 
-var posSuffixPattern = regexp.MustCompile(`:[0|1](\.\d+)?$`)
+var (
+	posSuffixPattern    = regexp.MustCompile(`:[01](\.\d+)?$`)
+	updateSuffixPattern = regexp.MustCompile(`(?i):(?:[01](?:\.\d+)?)?:(?:true|false)$`)
+)
 
-func trimPosSuffix(s string) string {
+func trimSuffixes(s string) string {
+	s = updateSuffixPattern.ReplaceAllString(s, "")
 	return posSuffixPattern.ReplaceAllString(s, "")
 }
