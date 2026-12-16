@@ -43,6 +43,52 @@ func TestParseActorsFromWikiArticles(t *testing.T) {
 	assert.Nil(t, parseActorsFromWikiArticles(articles, "DSS-173"))
 }
 
+func TestParseActorsPerformerMarkup(t *testing.T) {
+	t.Run("MainPage", func(t *testing.T) {
+		const page = `<span id="performer">
+<a href="/mono/dvd/-/list/=/article=actress/id=1087743/">夏夜える</a>
+<a href="/mono/dvd/-/list/=/article=actress/id=1084341/">上田紗奈</a>
+<a href="#" class="tx10 nw" id="a_performer">▼すべて表示する</a>
+</span>`
+		doc, err := html.Parse(strings.NewReader(page))
+		assert.NoError(t, err)
+
+		var actors []string
+		parseActors(doc, &actors)
+		assert.Equal(t, []string{"夏夜える", "上田紗奈"}, actors)
+	})
+
+	t.Run("AjaxWithPopupAd", func(t *testing.T) {
+		const page = `<a href="/mono/dvd/-/list/=/article=actress/id=1087743/">夏夜える</a>
+<a href="/mono/dvd/-/list/=/article=actress/id=1084341/">上田紗奈</a>
+<div class="fn-popup popup-mono">
+  <p>＼最大70%OFF！お得なクーポンも！／<span>2026/12/18(金)まで</span></p>
+  <a class="btn-campaign-more">セール会場へ</a>
+  <p>閉じる</p>
+</div>
+<script>
+$(document).ready(function () {
+  console.log('popup');
+});
+</script>`
+		doc, err := html.Parse(strings.NewReader(page))
+		assert.NoError(t, err)
+
+		var actors []string
+		parseActors(doc, &actors)
+		assert.Equal(t, []string{"夏夜える", "上田紗奈"}, actors)
+	})
+
+	t.Run("PlaceholderOnly", func(t *testing.T) {
+		doc, err := html.Parse(strings.NewReader(`<span id="performer">----</span>`))
+		assert.NoError(t, err)
+
+		var actors []string
+		parseActors(doc, &actors)
+		assert.Empty(t, actors)
+	})
+}
+
 func TestSameMovieNumber(t *testing.T) {
 	assert.True(t, sameMovieNumber("DSS-172", "DSS00172"))
 	assert.True(t, sameMovieNumber("dss-172", "DSS-172"))

@@ -978,24 +978,31 @@ func (fz *FANZA) getMonoMovieReviewsByURL(rawURL string) (reviews []*model.Movie
 }
 
 func parseActors(n *html.Node, texts *[]string) {
-	if n.Type == html.TextNode {
-		// custom trim function.
-		if text := strings.Trim(strings.TrimSpace(n.Data), "-/"); text != "" {
-			*texts = append(*texts, text)
-		}
-	}
-	for n := n.FirstChild; n != nil; n = n.NextSibling {
-		// handle `id="a_performer"` situation.
-		if n.Data == "a" {
+	if n.Type == html.ElementNode {
+		switch n.Data {
+		case "script", "style", "noscript":
+			return
+		case "a":
+			var id, href string
 			for _, attr := range n.Attr {
-				if attr.Key == "id" && attr.Val == "a_performer" {
-					goto next
+				switch attr.Key {
+				case "id":
+					id = attr.Val
+				case "href":
+					href = attr.Val
 				}
 			}
+			if id == "a_performer" || !strings.Contains(href, "article=actress") {
+				return
+			}
+			if text := strings.Trim(strings.TrimSpace(htmlquery.InnerText(n)), "-/"); text != "" {
+				*texts = append(*texts, text)
+			}
+			return
 		}
-		parseActors(n, texts)
-	next:
-		continue
+	}
+	for child := n.FirstChild; child != nil; child = child.NextSibling {
+		parseActors(child, texts)
 	}
 }
 
