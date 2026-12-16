@@ -124,6 +124,65 @@ func TestSearchMovieAllTriggersOnMissWhenPrimaryErrors(t *testing.T) {
 	assert.Equal(t, 1, deferred.calls, "a miss must fall back to JavDB")
 }
 
+func TestSearchMovieAllSkipsJavDBOnJavdbPrimaryExactMatch(t *testing.T) {
+	for _, name := range javdbPrimaryProviders {
+		t.Run(name, func(t *testing.T) {
+			primary := &stubMovieProvider{
+				name:    name,
+				results: []*model.MovieSearchResult{validMovieResult(name, "ADN-023")},
+			}
+			deferred := &stubDeferredMovieProvider{stubMovieProvider{
+				name:    "JavDB",
+				results: []*model.MovieSearchResult{validMovieResult("JavDB", "ADN-023")},
+			}}
+			engine := newOnMissTestEngine(primary, deferred)
+
+			results, err := engine.searchMovieAll("ADN-023")
+			require.NoError(t, err)
+			require.Len(t, results, 1)
+			assert.Equal(t, name, results[0].Provider)
+			assert.Equal(t, 0, deferred.calls, "a JavDB primary source exact match must suppress JavDB")
+		})
+	}
+}
+
+func TestSearchMovieAllJavDBNotSkippedByNonJavdbPrimaryExactMatch(t *testing.T) {
+	fanza := &stubMovieProvider{
+		name: "FANZA",
+		results: []*model.MovieSearchResult{
+			validMovieResult("FANZA", "MADN-023"),
+			validMovieResult("FANZA", "ADN-230"),
+		},
+	}
+	jav321 := &stubMovieProvider{
+		name:    "JAV321",
+		results: []*model.MovieSearchResult{validMovieResult("JAV321", "ADN-023")},
+	}
+	javbus := &stubMovieProvider{
+		name:    "JavBus",
+		results: []*model.MovieSearchResult{validMovieResult("JavBus", "ADN-023")},
+	}
+	deferred := &stubDeferredMovieProvider{stubMovieProvider{
+		name:    "JavDB",
+		results: []*model.MovieSearchResult{validMovieResult("JavDB", "ADN-023")},
+	}}
+	engine := newOnMissTestEngine(fanza, jav321, javbus, deferred)
+
+	results, err := engine.searchMovieAll("ADN-023")
+	require.NoError(t, err)
+	require.Len(t, results, 5)
+	assert.Equal(t, 1, deferred.calls, "JAV321/JavBus exact matches must not suppress the JavDB fallback")
+
+	var hasJavDB bool
+	for _, result := range results {
+		if result.Provider == "JavDB" {
+			hasJavDB = true
+			break
+		}
+	}
+	assert.True(t, hasJavDB, "JavDB fallback results must be included")
+}
+
 func TestSearchMovieAllExactMatchToleratesVRLabel(t *testing.T) {
 	primary := &stubMovieProvider{
 		name:    "FANZA",

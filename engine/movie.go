@@ -145,7 +145,7 @@ func (e *Engine) searchMovieProviders(keyword string, providers []mt.MovieProvid
 
 // searchMovieAll searches the keyword from all providers. Providers marked as
 // on-miss (e.g. JavDB) are deferred to a second phase and only searched when
-// the primary providers did not return an exact number match. This keeps
+// JavDB's primary providers did not return an exact number match. This keeps
 // login-only/risk-controlled sources out of the hot path of bulk scraping.
 func (e *Engine) searchMovieAll(keyword string) (results []*model.MovieSearchResult, err error) {
 	var primary, deferred []mt.MovieProvider
@@ -192,11 +192,34 @@ func (e *Engine) movieProviderOnMiss(provider mt.MovieProvider) bool {
 	return false
 }
 
-// hasExactMovieMatch reports whether any valid result refers to the searched
-// number. Label rewrites such as "3DSVR00123" → "DSVR-123" are tolerated.
+// javdbPrimaryProviders lists the providers whose exact match is enough to
+// skip the deferred JavDB fallback. Other providers (JAV321, JavBus, ...) are
+// still searched in the first phase, but their exact matches must not prevent
+// JavDB from being queried as the fallback source.
+var javdbPrimaryProviders = []string{
+	"FANZA",
+	"MGS",
+	"FC2",
+	"fc2hub",
+	"FC2PPVDB",
+	"JAVFREE",
+}
+
+func isJavdbPrimaryProvider(name string) bool {
+	for _, provider := range javdbPrimaryProviders {
+		if strings.EqualFold(name, provider) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasExactMovieMatch reports whether an exact number match from one of
+// JavDB's primary providers refers to the searched number. Label rewrites
+// such as "3DSVR00123" → "DSVR-123" are tolerated.
 func hasExactMovieMatch(keyword string, results []*model.MovieSearchResult) bool {
 	for _, result := range results {
-		if result == nil || !result.IsValid() {
+		if result == nil || !result.IsValid() || !isJavdbPrimaryProvider(result.Provider) {
 			continue
 		}
 		if number.SameNumber(result.Number, keyword) {
