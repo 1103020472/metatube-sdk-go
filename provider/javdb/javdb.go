@@ -41,12 +41,15 @@ const (
 )
 
 const (
-	baseURL  = "https://javdb.com/"
-	movieURL = "https://javdb.com/v/%s"
+	baseURL = "https://javdb.com/"
 )
 
-// searchURL is a variable so tests can point it at a local server.
-var searchURL = "https://javdb.com/search?q=%s&f=all"
+// searchURL and movieURL are variables so tests can point them at a local
+// server.
+var (
+	searchURL = "https://javdb.com/search?q=%s&f=all"
+	movieURL  = "https://javdb.com/v/%s"
+)
 
 // JavDB identifies a movie by a short hash in its URL
 // (https://javdb.com/v/Mb4Dbv) instead of by the movie number.
@@ -263,14 +266,9 @@ func (javdb *JavDB) getMovieInfoByID(id string) (*model.MovieInfo, error) {
 	}
 
 	// JavDB movie IDs are hashes, movie numbers are resolved through search.
-	info, err := javdb.getMovieInfoByURL(fmt.Sprintf(movieURL, url.PathEscape(id)))
-	if err == nil {
-		return info, nil
-	}
-	if !isNotFound(err) {
-		return nil, err
-	}
-	return javdb.getMovieInfoByNumber(id)
+	// A hash that does not resolve is stale; never search the hash itself,
+	// because search carries the session cookie and the hash is not a number.
+	return javdb.getMovieInfoByURL(fmt.Sprintf(movieURL, url.PathEscape(id)))
 }
 
 // GetMovieInfoByNumber resolves a movie number (e.g. "IPVR-328") into movie

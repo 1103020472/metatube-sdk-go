@@ -158,3 +158,30 @@ func TestJavDBGetMovieInfoByNumberSkipsInfoFallback(t *testing.T) {
 	assert.Equal(t, "补全简介", info.Summary)
 	assert.Equal(t, 1, fallback.calls)
 }
+
+func TestJavDBGetMovieInfoByIDHashNotFoundDoesNotSearch(t *testing.T) {
+	var searchCalls int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/search") {
+			searchCalls++
+			_, _ = w.Write([]byte(`<html><body></body></html>`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+
+	originalMovieURL := movieURL
+	originalSearchURL := searchURL
+	movieURL = server.URL + "/v/%s"
+	searchURL = server.URL + "/search?q=%s&f=all"
+	defer func() {
+		movieURL = originalMovieURL
+		searchURL = originalSearchURL
+	}()
+
+	jav := New()
+	_, err := jav.GetMovieInfoByID("K4aDP")
+	require.ErrorIs(t, err, provider.ErrInfoNotFound)
+	assert.Zero(t, searchCalls, "a stale hash must not trigger a search")
+}
