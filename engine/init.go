@@ -103,6 +103,7 @@ func (e *Engine) initMovieProviders() {
 	}
 	// Providers are all registered now, wire the fallbacks between them.
 	e.initActorFallbacks()
+	e.initInfoFallbacks()
 }
 
 // initActorFallbacks wires the actor fallbacks between movie providers, e.g.
@@ -140,6 +141,40 @@ func (e *Engine) initActorFallbacks() {
 
 	setter.SetActorFallbackProvider(numberProvider)
 	e.logger.Printf("Set %s actor fallback provider: %s",
+		consumerProviderName, fallbackProviderName)
+}
+
+// initInfoFallbacks wires field-level fallbacks between movie providers, e.g.
+// JavDB fills summary and preview video from JAV321 because JavDB does not
+// publish those fields.
+func (e *Engine) initInfoFallbacks() {
+	const (
+		consumerProviderName = "JavDB"
+		fallbackProviderName = "JAV321"
+	)
+
+	consumer, ok := e.movieProviders.Get(consumerProviderName)
+	if !ok {
+		return
+	}
+	setter, ok := consumer.(mt.InfoFallbackSetter)
+	if !ok {
+		return
+	}
+
+	fallback, ok := e.movieProviders.Get(fallbackProviderName)
+	if !ok {
+		e.logger.Printf("%s info fallback disabled: %s provider not found",
+			consumerProviderName, fallbackProviderName)
+		return
+	}
+	numberProvider, ok := fallback.(mt.MovieNumberProvider)
+	if !ok {
+		return
+	}
+
+	setter.SetInfoFallbackProvider(numberProvider)
+	e.logger.Printf("Set %s info fallback provider: %s",
 		consumerProviderName, fallbackProviderName)
 }
 

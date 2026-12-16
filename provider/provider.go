@@ -94,6 +94,13 @@ type ActorFallbackSetter interface {
 	SetActorFallbackProvider(provider MovieNumberProvider)
 }
 
+// InfoFallbackSetter is implemented by providers that fill missing movie
+// fields (e.g. summary and preview video) from another provider.
+type InfoFallbackSetter interface {
+	// SetInfoFallbackProvider sets the fallback source of missing movie info.
+	SetInfoFallbackProvider(provider MovieNumberProvider)
+}
+
 type ActorSearcher interface {
 	// SearchActor searches matched actor/s.
 	SearchActor(keyword string) ([]*model.ActorSearchResult, error)

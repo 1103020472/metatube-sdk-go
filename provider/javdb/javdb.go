@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -26,11 +27,12 @@ import (
 )
 
 var (
-	_ provider.MovieProvider    = (*JavDB)(nil)
-	_ provider.MovieSearcher    = (*JavDB)(nil)
-	_ provider.Fetcher          = (*JavDB)(nil)
-	_ provider.ConfigSetter     = (*JavDB)(nil)
-	_ provider.DeferredSearcher = (*JavDB)(nil)
+	_ provider.MovieProvider      = (*JavDB)(nil)
+	_ provider.MovieSearcher      = (*JavDB)(nil)
+	_ provider.Fetcher            = (*JavDB)(nil)
+	_ provider.ConfigSetter       = (*JavDB)(nil)
+	_ provider.DeferredSearcher   = (*JavDB)(nil)
+	_ provider.InfoFallbackSetter = (*JavDB)(nil)
 )
 
 const (
@@ -121,6 +123,10 @@ type JavDB struct {
 	// results to logged-in users, so searches carry it when configured.
 	// Detail pages stay anonymous unless they are login-only (FC2 etc).
 	cookie atomic.Value // string
+
+	// infoFallback fills fields JavDB does not provide (summary, preview
+	// video, ...) from another provider such as JAV321.
+	infoFallback provider.MovieNumberProvider
 }
 
 func New() *JavDB {
@@ -237,6 +243,14 @@ func (javdb *JavDB) ParseMovieIDFromURL(rawURL string) (string, error) {
 }
 
 func (javdb *JavDB) GetMovieInfoByID(id string) (*model.MovieInfo, error) {
+	info, err := javdb.getMovieInfoByID(id)
+	if err != nil {
+		return nil, err
+	}
+	return javdb.fillMissingInfo(info), nil
+}
+
+func (javdb *JavDB) getMovieInfoByID(id string) (*model.MovieInfo, error) {
 	id = javdb.NormalizeMovieID(id)
 	if id == "" {
 		return nil, provider.ErrInvalidID
@@ -245,24 +259,32 @@ func (javdb *JavDB) GetMovieInfoByID(id string) (*model.MovieInfo, error) {
 	// Movie numbers contain separators, so they can never be JavDB hashes.
 	// Resolve them through search directly instead of requesting /v/<number>.
 	if !movieHashRegexp.MatchString(id) {
-		return javdb.GetMovieInfoByNumber(id)
+		return javdb.getMovieInfoByNumber(id)
 	}
 
 	// JavDB movie IDs are hashes, movie numbers are resolved through search.
-	info, err := javdb.GetMovieInfoByURL(fmt.Sprintf(movieURL, url.PathEscape(id)))
+	info, err := javdb.getMovieInfoByURL(fmt.Sprintf(movieURL, url.PathEscape(id)))
 	if err == nil {
 		return info, nil
 	}
 	if !isNotFound(err) {
 		return nil, err
 	}
-	return javdb.GetMovieInfoByNumber(id)
+	return javdb.getMovieInfoByNumber(id)
 }
 
 // GetMovieInfoByNumber resolves a movie number (e.g. "IPVR-328") into movie
 // info by searching JavDB and picking the matching entry, if any.
-func (javdb *JavDB) GetMovieInfoByNumber(number string) (*model.MovieInfo, error) {
-	keyword := javdb.NormalizeMovieKeyword(number)
+//
+// It intentionally returns only JavDB's own fields: the engine also uses it
+// as FANZA's actor fallback source, where an extra JAV321 lookup would be
+// wasted.
+func (javdb *JavDB) GetMovieInfoByNumber(movieNumber string) (*model.MovieInfo, error) {
+	return javdb.getMovieInfoByNumber(movieNumber)
+}
+
+func (javdb *JavDB) getMovieInfoByNumber(movieNumber string) (*model.MovieInfo, error) {
+	keyword := javdb.NormalizeMovieKeyword(movieNumber)
 	if keyword == "" {
 		return nil, provider.ErrInvalidID
 	}
@@ -298,18 +320,124 @@ func (javdb *JavDB) fetchSearchResult(result *model.MovieSearchResult, withCooki
 	if withCookie {
 		return javdb.fetchMovieInfo(result.Homepage, true)
 	}
-	return javdb.GetMovieInfoByURL(result.Homepage)
+	return javdb.getMovieInfoByURL(result.Homepage)
 }
 
 // GetMovieInfoByURL fetches a movie page without the session cookie. Entries
 // that JavDB only shows to logged-in users (typically FC2) are retried once
 // with the cookie, so the session is never used for pages that do not need it.
 func (javdb *JavDB) GetMovieInfoByURL(rawURL string) (*model.MovieInfo, error) {
+	info, err := javdb.getMovieInfoByURL(rawURL)
+	if err != nil {
+		return nil, err
+	}
+	return javdb.fillMissingInfo(info), nil
+}
+
+func (javdb *JavDB) getMovieInfoByURL(rawURL string) (*model.MovieInfo, error) {
 	info, err := javdb.fetchMovieInfo(rawURL, false)
 	if err != nil && javdb.sessionCookie() != "" && errors.Is(err, errLoginRequired) {
 		return javdb.fetchMovieInfo(rawURL, true)
 	}
 	return info, err
+}
+
+// SetInfoFallbackProvider injects the provider used to fill fields JavDB does
+// not expose (e.g. summary and preview video from JAV321).
+func (javdb *JavDB) SetInfoFallbackProvider(fallback provider.MovieNumberProvider) {
+	javdb.infoFallback = fallback
+}
+
+// fillMissingInfo queries the fallback provider by number and fills only the
+// fields that are still empty on the JavDB result. Fallback failures are
+// ignored so that JavDB metadata is still returned.
+func (javdb *JavDB) fillMissingInfo(info *model.MovieInfo) *model.MovieInfo {
+	if info == nil || javdb.infoFallback == nil || info.Number == "" || !hasMissingInfoFields(info) {
+		return info
+	}
+	fallback, err := javdb.infoFallback.GetMovieInfoByNumber(info.Number)
+	if err != nil {
+		if !errors.Is(err, provider.ErrInfoNotFound) && !errors.Is(err, provider.ErrInvalidID) {
+			log.Printf("[%s] info fallback failed for %s: %v", javdb.Name(), info.Number, err)
+		}
+		return info
+	}
+	if fallback == nil {
+		return info
+	}
+	if mergeMissingInfo(info, fallback) {
+		name := "fallback"
+		if named, ok := javdb.infoFallback.(interface{ Name() string }); ok && named.Name() != "" {
+			name = named.Name()
+		}
+		log.Printf("[%s] filled missing fields from %s: %s", javdb.Name(), name, info.Number)
+	}
+	return info
+}
+
+func hasMissingInfoFields(info *model.MovieInfo) bool {
+	return info.Summary == "" ||
+		info.PreviewVideoURL == "" ||
+		info.Maker == "" ||
+		info.Series == "" ||
+		len(info.Actors) == 0 ||
+		len(info.Genres) == 0 ||
+		len(info.PreviewImages) == 0 ||
+		info.Score == 0 ||
+		info.Runtime == 0 ||
+		time.Time(info.ReleaseDate).IsZero()
+}
+
+// mergeMissingInfo copies fields that are empty in dst from src. Existing
+// JavDB values are never overwritten; it reports whether anything was filled.
+func mergeMissingInfo(dst, src *model.MovieInfo) bool {
+	if dst == nil || src == nil {
+		return false
+	}
+	filled := false
+	if dst.Summary == "" && src.Summary != "" {
+		dst.Summary = src.Summary
+		filled = true
+	}
+	if dst.PreviewVideoURL == "" && src.PreviewVideoURL != "" {
+		dst.PreviewVideoURL = src.PreviewVideoURL
+		filled = true
+	}
+	if dst.Maker == "" && src.Maker != "" {
+		dst.Maker = src.Maker
+		filled = true
+	}
+	if dst.Series == "" && src.Series != "" {
+		dst.Series = src.Series
+		filled = true
+	}
+	if len(dst.Actors) == 0 {
+		if actors := actorname.Clean(src.Actors); len(actors) > 0 {
+			dst.Actors = actors
+			filled = true
+		}
+	}
+	if len(dst.Genres) == 0 && len(src.Genres) > 0 {
+		dst.Genres = append([]string(nil), src.Genres...)
+		filled = true
+	}
+	if len(dst.PreviewImages) == 0 && len(src.PreviewImages) > 0 {
+		dst.PreviewImages = append([]string(nil), src.PreviewImages...)
+		filled = true
+	}
+	if dst.Score == 0 && src.Score != 0 {
+		dst.Score = src.Score
+		filled = true
+	}
+	if dst.Runtime == 0 && src.Runtime != 0 {
+		dst.Runtime = src.Runtime
+		filled = true
+	}
+	if time.Time(dst.ReleaseDate).IsZero() && !time.Time(src.ReleaseDate).IsZero() {
+		dst.ReleaseDate = src.ReleaseDate
+		filled = true
+	}
+	return filled
 }
 
 func (javdb *JavDB) fetchMovieInfo(rawURL string, withCookie bool) (info *model.MovieInfo, err error) {

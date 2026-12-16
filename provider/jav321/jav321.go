@@ -21,8 +21,9 @@ import (
 )
 
 var (
-	_ provider.MovieProvider = (*JAV321)(nil)
-	_ provider.MovieSearcher = (*JAV321)(nil)
+	_ provider.MovieProvider       = (*JAV321)(nil)
+	_ provider.MovieSearcher       = (*JAV321)(nil)
+	_ provider.MovieNumberProvider = (*JAV321)(nil)
 )
 
 const (
@@ -31,10 +32,12 @@ const (
 )
 
 const (
-	baseURL   = "https://www.jav321.com/"
-	movieURL  = "https://www.jav321.com/video/%s"
-	searchURL = "https://www.jav321.com/search"
+	baseURL  = "https://www.jav321.com/"
+	movieURL = "https://www.jav321.com/video/%s"
 )
+
+// searchURL is a variable so tests can point it at a local server.
+var searchURL = "https://www.jav321.com/search"
 
 type JAV321 struct {
 	*scraper.Scraper
@@ -220,6 +223,41 @@ func (jav *JAV321) NormalizeMovieKeyword(keyword string) string {
 }
 
 func (jav *JAV321) SearchMovie(keyword string) (results []*model.MovieSearchResult, err error) {
+	infos, err := jav.searchMovieInfos(keyword)
+	if err != nil {
+		return nil, err
+	}
+	for _, info := range infos {
+		if info != nil {
+			results = append(results, info.ToSearchResult())
+		}
+	}
+	return results, nil
+}
+
+// GetMovieInfoByNumber resolves a movie number into its full JAV321 info.
+// JAV321 IDs are not derived from the number (e.g. "fct0028" vs
+// "h_1668fmdl00012"), so the number is resolved through search first.
+func (jav *JAV321) GetMovieInfoByNumber(movieNumber string) (*model.MovieInfo, error) {
+	keyword := jav.NormalizeMovieKeyword(movieNumber)
+	if keyword == "" {
+		return nil, provider.ErrInfoNotFound
+	}
+	infos, err := jav.searchMovieInfos(keyword)
+	if err != nil {
+		return nil, err
+	}
+	for _, info := range infos {
+		if info != nil && number.SameNumber(info.Number, movieNumber) {
+			return info, nil
+		}
+	}
+	return nil, provider.ErrInfoNotFound
+}
+
+// searchMovieInfos posts a number to the search endpoint and fetches the
+// detail page JAV321 redirects to.
+func (jav *JAV321) searchMovieInfos(keyword string) (infos []*model.MovieInfo, err error) {
 	c := jav.ClonedCollector()
 	c.ParseHTTPErrorResponse = true
 	c.SetRedirectHandler(func(req *http.Request, via []*http.Request) error {
@@ -227,23 +265,27 @@ func (jav *JAV321) SearchMovie(keyword string) (results []*model.MovieSearchResu
 	})
 
 	c.OnResponse(func(r *colly.Response) {
-		var loc *url.URL
-		if loc, err = url.Parse(r.Request.AbsoluteURL(r.Headers.Get("Location"))); err != nil {
+		loc, locErr := url.Parse(r.Request.AbsoluteURL(r.Headers.Get("Location")))
+		if locErr != nil {
+			if err == nil {
+				err = locErr
+			}
 			return
 		}
-		if strings.HasPrefix(loc.Path, "/video") {
-			var info *model.MovieInfo
-			if info, err = jav.GetMovieInfoByURL(loc.String()); err != nil {
-				return
-			}
-			results = append(results, info.ToSearchResult())
+		if !strings.HasPrefix(loc.Path, "/video") {
+			return
 		}
-		//if strings.HasPrefix(loc.Path, "/snp") {
-		//	// ignore
-		//}
+		info, infoErr := jav.GetMovieInfoByURL(loc.String())
+		if infoErr != nil {
+			if err == nil {
+				err = infoErr
+			}
+			return
+		}
+		infos = append(infos, info)
 	})
 
-	if postErr := c.Post(searchURL, map[string]string{"sn": keyword}); postErr != nil {
+	if postErr := c.Post(searchURL, map[string]string{"sn": keyword}); postErr != nil && err == nil {
 		err = postErr
 	}
 	return
