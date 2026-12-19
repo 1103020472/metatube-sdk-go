@@ -521,9 +521,11 @@ func (javdb *JavDB) fetchMovieInfo(rawURL string, withCookie bool) (info *model.
 		}
 	})
 
-	// Actors, JavDB shows a placeholder such as "N/A" when the movie has no
-	// credited actress, which must not end up as an actor name.
-	c.OnXML(`//nav[@class="panel movie-panel-info"]//a[starts-with(@href, "/actors/")]`, func(e *colly.XMLElement) {
+	// Actors, only keep actresses. JavDB marks female actors with class
+	// "actor-female" (legacy pages use a child "symbol female"), while male
+	// actor links have no gender class. JavDB also shows placeholders such as
+	// "N/A", which must not end up as an actor name.
+	c.OnXML(`//nav[@class="panel movie-panel-info"]//a[starts-with(@href, "/actors/") and (contains(concat(' ', normalize-space(@class), ' '), ' actor-female ') or .//strong[contains(concat(' ', normalize-space(@class), ' '), ' symbol female ')])]`, func(e *colly.XMLElement) {
 		if actor := strings.TrimSpace(e.Text); actor != "" && !actorname.IsPlaceholder(actor) {
 			info.Actors = append(info.Actors, actor)
 		}

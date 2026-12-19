@@ -30,6 +30,10 @@ func (f *fakeNumberProvider) GetMovieInfoByNumber(number string) (*model.MovieIn
 }
 
 func javdbDetailHTML(number, title, maker string) string {
+	return javdbDetailHTMLWithActors(number, title, maker, "")
+}
+
+func javdbDetailHTMLWithActors(number, title, maker, actorMarkup string) string {
 	return fmt.Sprintf(`<!DOCTYPE html>
 <html><body>
 <h2 class="title"><strong class="current-title">标题</strong><span class="origin-title">%s</span></h2>
@@ -40,8 +44,9 @@ func javdbDetailHTML(number, title, maker string) string {
   <div class="panel-block"><strong>時長:</strong> <span class="value">120 分鐘</span></div>
   <div class="panel-block"><strong>評分:</strong> <span class="value">4.2分, 由10人評價</span></div>
   <div class="panel-block"><a href="/makers/abc">%s</a></div>
+  <div class="panel-block"><strong>演員:</strong> <span class="value">%s</span></div>
 </nav>
-</body></html>`, title, number, maker)
+</body></html>`, title, number, maker, actorMarkup)
 }
 
 func TestJavDBMergeMissingInfo(t *testing.T) {
@@ -113,6 +118,62 @@ func TestJavDBGetMovieInfoByURLFillsMissingInfo(t *testing.T) {
 	assert.Equal(t, "ARA-014", info.Number)
 	assert.Equal(t, "JavDB标题", info.Title)
 	assert.Equal(t, "补全简介", info.Summary)
+	assert.Equal(t, 1, fallback.calls)
+	assert.Equal(t, "ARA-014", fallback.got)
+}
+
+func TestJavDBGetMovieInfoByURLLeepsOnlyFemaleActors(t *testing.T) {
+	actorMarkup := `
+	<a class="actor-female" href="/actors/female-current">当前女演员</a>
+	<a class="highlight actor-female" href="/actors/female-multiclass">多类名女演员</a>
+	<a href="/actors/female-legacy"><strong class="symbol female"></strong>旧版女演员</a>
+	<a href="/actors/male-current">当前男演员</a>
+	<a class="not-actor-female" href="/actors/male-substring">近似类名男演员</a>
+	<a href="/actors/male-legacy"><strong class="symbol male"></strong>旧版男演员</a>
+	<a class="actor-female" href="/actors/placeholder">N/A</a>
+	`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(javdbDetailHTMLWithActors("ARA-014", "JavDB标题", "ARA", actorMarkup)))
+	}))
+	defer server.Close()
+
+	jav := New()
+	fallback := &fakeNumberProvider{info: &model.MovieInfo{
+		Actors: []string{"JAV321演员"},
+	}}
+	jav.SetInfoFallbackProvider(fallback)
+
+	info, err := jav.GetMovieInfoByURL(server.URL + "/v/XGry1")
+	require.NoError(t, err)
+	assert.Equal(
+		t,
+		[]string{"当前女演员", "多类名女演员", "旧版女演员"},
+		[]string(info.Actors),
+	)
+	assert.Equal(t, 1, fallback.calls)
+}
+
+func TestJavDBGetMovieInfoByURLActorFallbackWhenNoFemaleActors(t *testing.T) {
+	actorMarkup := `
+	<a href="/actors/male-current">当前男演员</a>
+	<a href="/actors/male-legacy"><strong class="symbol male"></strong>旧版男演员</a>
+	`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(javdbDetailHTMLWithActors("ARA-014", "JavDB标题", "ARA", actorMarkup)))
+	}))
+	defer server.Close()
+
+	jav := New()
+	fallback := &fakeNumberProvider{info: &model.MovieInfo{
+		Actors: []string{"JAV321兜底演员"},
+	}}
+	jav.SetInfoFallbackProvider(fallback)
+
+	info, err := jav.GetMovieInfoByURL(server.URL + "/v/XGry1")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"JAV321兜底演员"}, []string(info.Actors))
 	assert.Equal(t, 1, fallback.calls)
 	assert.Equal(t, "ARA-014", fallback.got)
 }
